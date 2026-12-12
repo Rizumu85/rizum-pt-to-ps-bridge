@@ -123,6 +123,22 @@ class DesktopConnectDialogTests(unittest.TestCase):
         }), encoding="utf-8")
         self.controller._write_document_map()
 
+    def test_connect_and_document_map_keep_a_tile_local_override(self):
+        tiles = [{"u": u, "v": 0, "udim": 1001 + u} for u in (0, 1)]
+        contexts = [{"texture_set": "M_body", "stack": "", "channel": channel, "uv_tile": tile}
+                    for tile in tiles for channel in ("BaseColor", "Normal")]
+        self.controller._snapshot_path.write_text(json.dumps({
+            "project": {"uuid": "project-1"}, "contexts": contexts,
+        }), encoding="utf-8")
+        paths = [str(self.psd(name)) for name in ("first.psd", "second.psd", "normal.psd")]
+        with patch.object(self.controller.QtCore, "QTimer"):
+            for index, path in zip((0, 2, 3), paths):
+                self.controller._desktop_request(json.dumps({"type": "connect_photoshop", **contexts[index]}))
+                self.controller._photoshop_source_chosen(path)
+        records = json.loads(self.controller._documents_path.read_text(encoding="utf-8"))["documents"]
+        self.assertEqual([item["psd"] for item in records], [paths[0], *paths])
+        self.assertEqual([item["uv_tile"] for item in records], [tile for tile in tiles for _ in range(2)])
+
     def test_a_renamed_texture_set_keeps_its_psd(self):
         source = self.psd("body.psd")
         self.choose(source)
@@ -165,7 +181,8 @@ class DesktopConnectDialogTests(unittest.TestCase):
     def begin_transfer(self):
         # Apply is terminal for the mapper; Painter continues without it.
         self.controller._process = None
-        request = Path(self.directory.name) / "photoshop_transfer.json"
+        request = Path(self.directory.name) / "apply-insert" / "photoshop_transfer.json"
+        request.parent.mkdir()
         request.write_text("{}", encoding="utf-8")
         launch = write_photoshop_transfer_launcher(request)
         transfer = TransferResult(2, 3, (), launch)
@@ -320,7 +337,8 @@ class DesktopConnectDialogTests(unittest.TestCase):
         self.assertEqual(self.replies(), [])
 
     def test_apply_waits_for_photoshop_before_replying(self):
-        request_path = Path(self.directory.name) / "photoshop_transfer.json"
+        request_path = Path(self.directory.name) / "apply-insert" / "photoshop_transfer.json"
+        request_path.parent.mkdir()
         request_path.write_text("{}", encoding="utf-8")
         launch = write_photoshop_transfer_launcher(request_path)
         self.apply_request(TransferResult(0, 1, (), launch))
@@ -366,6 +384,11 @@ class DesktopConnectDialogTests(unittest.TestCase):
         self.assertEqual(self.replies()[-1]["type"], "applied")
         self.assertIsNone(self.controller._photoshop_job)
 
+    def test_failed_backdrop_launch_cleans_its_work(self):
+        self.panel.launch_photoshop.return_value = (False, "Launch failed")
+        launch, _ = self.start_backdrop_apply()
+        self.assertFalse(launch.request_path.parent.exists())
+
     def test_cancel_while_photoshop_reads_changes_nothing(self):
         launch, finish = self.start_backdrop_apply()
 
@@ -375,27 +398,22 @@ class DesktopConnectDialogTests(unittest.TestCase):
         finish.assert_not_called()
         self.assertEqual(self.replies()[-1]["type"], "apply_cancelled")
         self.assertIsNone(self.controller._photoshop_job)
-        self.assertTrue(self.painter_is_done_matching(launch))
-
-    def painter_is_done_matching(self, launch):
-        """Whether Photoshop's backdrop script was told to stop waiting for Painter."""
-        progress = launch.request_path.parent / "painter_match_progress.json"
-        return progress.is_file() and json.loads(progress.read_text(encoding="utf-8"))["done"] is True
+        self.assertFalse(launch.request_path.parent.exists())
 
     def test_a_failed_backdrop_read_releases_photoshops_script(self):
         # The script waits two minutes for Painter's matching after its read;
         # an Apply that will not match has to say so.
         launch, _finish = self.start_backdrop_apply()
-        self.assertFalse(self.painter_is_done_matching(launch))
+        self.assertTrue(launch.request_path.exists())
         launch.result_path.write_text("not json", encoding="utf-8")
         self.poll()
         self.assertEqual(self.replies()[-1]["type"], "apply_failed")
-        self.assertTrue(self.painter_is_done_matching(launch))
+        self.assertFalse(launch.request_path.parent.exists())
 
     def test_closing_during_the_backdrop_read_releases_photoshops_script(self):
         launch, _finish = self.start_backdrop_apply()
         self.controller.close()
-        self.assertTrue(self.painter_is_done_matching(launch))
+        self.assertFalse(launch.request_path.parent.exists())
 
     def test_failed_apply_still_refreshes_the_mapper(self):
         self.apply_request(error=RuntimeError("Painter target moved"))
@@ -426,6 +444,7 @@ class DesktopConnectDialogTests(unittest.TestCase):
         self.assertIn("Already imported 2", message)
         self.assertIn("Inserted 1 of 3", message)
         self.assertIn("Missing target", message)
+        self.assertFalse(launch.request_path.parent.exists())
         self.controller._launch_desktop.assert_not_called()
 
     def test_success_with_missing_inserts_is_not_reported_as_complete(self):
@@ -440,6 +459,7 @@ class DesktopConnectDialogTests(unittest.TestCase):
             "success": True, "inserted": ["A", "B", "C"], "saved": False,
         }), encoding="utf-8")
         self.poll()
+        self.assertFalse(launch.request_path.parent.exists())
         self.assertIn("not been saved", self.controller._show_message_callback.call_args.args[-1])
 
     def finish_saved_transfer(self):
@@ -453,11 +473,11 @@ class DesktopConnectDialogTests(unittest.TestCase):
         self.poll()
         return assets
 
-    def test_saved_transfer_cleans_up_only_its_layer_pngs(self):
+    def test_saved_transfer_cleans_up_its_private_folder(self):
         assets = self.finish_saved_transfer()
         self.assertFalse(assets.exists())
-        # The request and receipts beside them are not layer images.
-        self.assertTrue((assets.parent / "photoshop_transfer.json").exists())
+        self.assertFalse(assets.parent.exists())
+        self.assertTrue(self.controller._snapshot_path.exists())
 
 
 if __name__ == "__main__":

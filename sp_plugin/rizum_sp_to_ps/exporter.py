@@ -332,7 +332,15 @@ def export_desktop_nodes(output_dir, context, source_uids, settings=None, progre
             "Painter no longer has the mapped texture set / stack / channel context."
         )
 
-    preview = previews[0]
+    tile = context.get("uv_tile")
+    if tile is None:
+        if len(previews) != 1:
+            raise ValueError("Painter now has multiple UV tiles. Refresh Bridge and choose a tile.")
+        preview = previews[0]
+    else:
+        preview = next((item for item in previews if item["udim"] == tile["udim"]), None)
+        if preview is None:
+            raise ValueError(f"Painter UV tile {tile['udim']} no longer exists. Refresh Bridge and map again.")
     root = Path(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     items = []
@@ -828,28 +836,29 @@ def _build_painter_snapshot(modules, settings, stack_records=None):
             _project_nodes_for_channel(layers, channel_name)
             _snapshot_opacities(layers, channel_name)
             is_color = _call_or_attr(channel, "is_color", False)
-            contexts.append(
-                {
-                    "texture_set": stack_record["texture_set_name"],
-                    "texture_set_original": stack_record["texture_set_original"],
-                    "stack": stack_record["stack_name"],
-                    "channel": channel_name,
-                    "channel_label": _channel_label(channel_name, channel),
-                    "channel_identifier": _resolved_channel_identifier(
-                        channel_name,
-                        channel,
-                        stack_record["used_identifiers"],
-                    ),
-                    "channel_role": _channel_role(channel_name, is_color),
-                    "channel_format": _enum_name(_call_or_attr(channel, "format")),
-                    "bit_depth": _call_or_attr(channel, "bit_depth"),
-                    "is_color": is_color,
-                    "uv_tiles": deepcopy(stack_record["uv_tiles"]),
-                    # Mapping addresses one layer stack, so UDIM tiles are metadata
-                    # instead of duplicate contexts with divergent target trees.
-                    "layers": layers,
-                }
-            )
+            context = {
+                "texture_set": stack_record["texture_set_name"],
+                "texture_set_original": stack_record["texture_set_original"],
+                "stack": stack_record["stack_name"],
+                "channel": channel_name,
+                "channel_label": _channel_label(channel_name, channel),
+                "channel_identifier": _resolved_channel_identifier(
+                    channel_name,
+                    channel,
+                    stack_record["used_identifiers"],
+                ),
+                "channel_role": _channel_role(channel_name, is_color),
+                "channel_format": _enum_name(_call_or_attr(channel, "format")),
+                "bit_depth": _call_or_attr(channel, "bit_depth"),
+                "is_color": is_color,
+                "layers": layers,
+            }
+            tiles = stack_record["uv_tiles"]
+            if len(tiles) == 1:
+                contexts.append({**context, "uv_tiles": tiles})
+            else:
+                for tile in tiles:
+                    contexts.append({**context, "uv_tile": {key: tile[key] for key in ("u", "v", "udim")}})
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -945,6 +954,8 @@ def _build_export_requests(modules, settings, stack_records=None):
                     "channel_format": _enum_name(_call_or_attr(channel, "format")),
                     "bit_depth": _call_or_attr(channel, "bit_depth"),
                     "is_color": is_color,
+                    # An empty tile may produce no PSD. Bridge still needs the original count.
+                    "uv_tile_count": len(stack_record["uv_tiles"]),
                     "udim": uv_tile["udim"],
                     "uv_tile": uv_tile,
                     "normal_map_format": settings.get("normal_map_format"),

@@ -540,6 +540,13 @@ background; host testing showed thumbnail stalls, unusable viewport slowdown,
 and crashes, so return transfers must stay explicit (see
 `docs/archive/deprecated-sync-inbox-design.md`).
 
+Each Apply owns a fresh `apply-<id>/` under the session folder for its manifest
+and Photoshop source PNGs. Painter puts both JSX passes, their receipts and
+rendered assets in a private `photoshop-<id>/` there. Removing the backdrop
+request ends a cancelled script's wait. The JSX files expire with the Apply.
+Painter reads imported PNGs lazily, so the mapper keeps the Apply folder until
+the next Apply or mapper startup.
+
 ### 6.1 Connecting a Photoshop document
 
 **Connect Photoshop** asks Painter to pick a PSD/PSB, and the mapper reads the
@@ -648,6 +655,13 @@ exported from, once Photoshop reports it saved, so Bridge opens it there
 without a manual connect. A texture set's PSDs are remembered under the mesh's
 material name (`TextureSet.original_name`), not its current name, so renaming
 a texture set in Painter keeps them.
+
+For a texture set with multiple tiles, each stack/channel has one snapshot
+context per tile. `uv_tile: {u, v, udim}` travels unchanged through the document
+map, Connect and `painter.context` on Apply. The tile is part of the context ID
+and has its own default PSD and channel overrides. Single-tile contexts omit
+`uv_tile` and keep their IDs and links. Build requests carry `uv_tile_count`
+so an empty tile skipped by Export cannot change how a PSD is linked.
 
 ### 7.3 Build request
 

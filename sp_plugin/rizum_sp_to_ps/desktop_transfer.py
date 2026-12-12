@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import exporter, painter_look, photoshop_automation
 from .blend_map import normalized_blend_name, photoshop_to_painter_blend_modes
 from .localization import text
+from .udim import uv_to_udim
 
 
 SCHEMA_VERSION = 3
@@ -105,6 +107,7 @@ class TransferPlan:
     warnings: tuple[str, ...] = ()
     # Chosen in the Bridge window for this Apply; Settings only seed it.
     render_scale: int = 1
+    uv_tile: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,12 @@ def load_transfer_plan(manifest_path):
     texture_set = _required_text(context, "texture_set", "painter.context")
     channel = _required_text(context, "channel", "painter.context")
     stack = _optional_text(context.get("stack"))
+    tile = context.get("uv_tile")
+    if "uv_tile" in context:
+        tile = _mapping(tile, "painter.context.uv_tile")
+        if (not all(type(tile.get(key)) is int for key in ("u", "v", "udim"))
+                or tile["udim"] != uv_to_udim(tile["u"], tile["v"])):
+            raise DesktopTransferError("Transfer painter.context.uv_tile has invalid coordinates or UDIM.")
 
     transfers = root.get("transfers")
     if not isinstance(transfers, list) or not transfers:
@@ -202,6 +211,7 @@ def load_transfer_plan(manifest_path):
         texture_set=texture_set,
         stack=stack,
         channel=channel,
+        uv_tile=tile,
         photoshop_document=dict(photoshop_document),
         painter_imports=tuple(painter_imports),
         photoshop_exports=tuple(photoshop_exports),
@@ -226,13 +236,23 @@ def begin_transfer(manifest_path, settings=None, painter=None, progress_callback
             ) from exc
     _validate_project(plan, painter.project)
     settings = dict(settings or {})
-    rendered, output_dir = _render_photoshop_items(plan, settings, progress_callback)
+    output_dir = None
     points = ()
     backdrop_launch = None
-    if rendered and painter_look.rewrites_channel(plan.channel):
-        points = _insertion_points(plan)
-        backdrop_launch = _write_backdrop_request(plan, points, output_dir)
-    _raise_if_cancelled(cancelled)
+    rendered = []
+    if plan.photoshop_exports:
+        output_dir = Path(tempfile.mkdtemp(prefix="photoshop-", dir=plan.manifest_path.parent))
+    try:
+        if output_dir is not None:
+            rendered = _render_photoshop_items(plan, settings, output_dir, progress_callback)
+            if painter_look.rewrites_channel(plan.channel):
+                points = _insertion_points(plan)
+                backdrop_launch = _write_backdrop_request(plan, points, output_dir)
+        _raise_if_cancelled(cancelled)
+    except Exception:
+        if output_dir is not None:
+            shutil.rmtree(output_dir, ignore_errors=True)
+        raise
     return PreparedTransfer(
         plan=plan,
         painter=painter,
@@ -247,21 +267,20 @@ def begin_transfer(manifest_path, settings=None, painter=None, progress_callback
 def finish_transfer(prepared, backdrop_result=None, progress_callback=None, cancelled=None):
     """Rewrite against Photoshop's backdrops, edit Painter, and hand off the insert."""
     try:
-        return _finish_transfer(prepared, backdrop_result, progress_callback, cancelled)
-    finally:
-        if prepared.points:
-            release_backdrop_script(prepared)
+        result = _finish_transfer(prepared, backdrop_result, progress_callback, cancelled)
+    except Exception:
+        release_backdrop_script(prepared)
+        raise
+    if prepared.points:
+        _publish_match_progress(prepared, done=True)
+    return result
 
 
 def release_backdrop_script(prepared):
-    """End the wait of Photoshop's backdrop script for Painter's matching.
-
-    The script stays open after its read until Painter says it is done. An
-    Apply that ends without matching (cancelled, a failed read, the plugin
-    closed) must say so too, or Photoshop sits two minutes on a progress
-    window for work nobody is doing.
-    """
-    _publish_match_progress(prepared, done=True)
+    # The request doubles as a lease. Removing it ends even a late script's
+    # wait, whereas a final progress receipt can disappear before it is read.
+    if prepared.output_dir is not None:
+        shutil.rmtree(prepared.output_dir, ignore_errors=True)
 
 
 def _finish_transfer(prepared, backdrop_result, progress_callback, cancelled):
@@ -328,7 +347,7 @@ def apply_transfer_plan(plan, painter, progress_callback=None):
         for index, (item, target_node, channel_type, channel_is_color) in enumerate(resolved):
             report(text("bridge_progress_layer", name=item.name), len(assets) + index)
             position = _insertion_position(item, target_node, painter.layerstack)
-            target = _InsertTarget(painter, channel_type, channel_is_color, resources, warnings)
+            target = _InsertTarget(painter, channel_type, channel_is_color, resources, warnings, plan.uv_tile)
             _insert_photoshop_layer(item.layer, position, target)
             report(text("bridge_progress_layer", name=item.name), len(assets) + index + 1)
         # Replaced layers go last and inside the same history entry: every
@@ -354,6 +373,21 @@ class _InsertTarget:
     channel_is_color: bool
     resources: dict
     warnings: list
+    uv_tile: dict | None
+
+
+def _tile_offset(tile):
+    # Measured in Painter: positive U and V place the PNG on 1002 and 1011 respectively.
+    return [float(tile["u"]), float(tile["v"])]
+
+
+def _project_bitmap(fill, target):
+    if target.uv_tile is not None:
+        ls = target.painter.layerstack
+        fill.set_projection_parameters(ls.UVProjectionParams(
+            uv_wrapping_mode=ls.UVWrapMode.RepeatNone,
+            uv_transformation=ls.UVTransformationParams(offset=_tile_offset(target.uv_tile)),
+        ))
 
 
 def _insert_photoshop_layer(layer, position, target):
@@ -368,6 +402,8 @@ def _insert_photoshop_layer(layer, position, target):
         node = layerstack.insert_fill(position)
         node.active_channels = {channel_type}
         node.set_source(channel_type, _layer_source(layer, target))
+        if layer.png is not None:
+            _project_bitmap(node, target)
     node.set_name(layer.name)
     node.set_visible(layer.visible)
     node.set_opacity(max(0.0, min(100.0, layer.opacity)) / 100.0, channel_type)
@@ -390,6 +426,7 @@ def _insert_photoshop_layer(layer, position, target):
         mask_fill = layerstack.insert_fill(mask_position)
         mask_fill.set_name("Photoshop Mask")
         mask_fill.set_source(None, resources[layer.mask_png].identifier())
+        _project_bitmap(mask_fill, target)
 
     if layer.clipped:
         inside = layerstack.InsertPosition.inside_node
@@ -471,25 +508,15 @@ def _write_placement_probe(output_dir, size):
     return path
 
 
-def transfer_assets_dir(launch):
-    """The PNGs rendered for one Photoshop insert, beside its request."""
-    return Path(launch.request_path).parent / "assets"
-
-
-def _render_photoshop_items(plan, settings, progress_callback=None):
-    if not plan.photoshop_exports:
-        return [], None
-
+def _render_photoshop_items(plan, settings, output_dir, progress_callback=None):
     context = {
         "texture_set": plan.texture_set,
         "stack": plan.stack,
         "channel": plan.channel,
     }
+    if plan.uv_tile is not None:
+        context["uv_tile"] = plan.uv_tile
 
-    output_dir = plan.manifest_path.parent / "painter_to_photoshop"
-    # Each Apply renders its own sources; a previous Apply's PNGs are never
-    # read again, so they must not pile up beside this one.
-    shutil.rmtree(output_dir / "assets", ignore_errors=True)
     settings["render_scale"] = plan.render_scale
     width, height = plan.photoshop_document.get("width"), plan.photoshop_document.get("height")
     if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
@@ -507,7 +534,7 @@ def _render_photoshop_items(plan, settings, progress_callback=None):
         raise DesktopTransferError(
             "Painter did not render every mapped Photoshop transfer source."
         )
-    return rendered, output_dir
+    return rendered
 
 
 def _insertion_points(plan):
@@ -543,8 +570,6 @@ def _insertion_points(plan):
 
 def _write_backdrop_request(plan, points, output_dir):
     request_path = output_dir / "photoshop_backdrop.json"
-    # A finished earlier Apply must not end this one's wait at once.
-    (output_dir / MATCH_PROGRESS_FILE).unlink(missing_ok=True)
     exporter.write_json_atomic(request_path, {
         "schema_version": 1,
         "request_type": "photoshop_backdrop_request",

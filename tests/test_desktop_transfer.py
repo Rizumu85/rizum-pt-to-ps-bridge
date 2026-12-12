@@ -48,6 +48,10 @@ class _FillNode:
         self.opacity = None
         self.blending_mode = None
         self.mask_background = None
+        self.projection = None
+
+    def set_projection_parameters(self, params):
+        self.projection = params
 
     def set_name(self, value):
         self.name = value
@@ -97,6 +101,8 @@ class _LayerStack:
             inside_node=lambda node, stack: ("inside", node, stack),
         )
         self.NodeStack = SimpleNamespace(Content="content", Mask="mask", Substack="substack")
+        self.UVWrapMode = SimpleNamespace(RepeatNone="none")
+        self.UVProjectionParams = self.UVTransformationParams = SimpleNamespace
         self.MaskBackground = SimpleNamespace(Black="black")
         self.BlendingMode = SimpleNamespace(Normal="normal", Overlay="overlay", Multiply="multiply", Passthrough="passthrough")
 
@@ -201,6 +207,33 @@ class DesktopTransferTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_tiled_images_and_masks_in_a_folder_are_projected_once(self):
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        transfer = payload["transfers"][0]
+        transfer["source"] = {"kind": "group", "host": "photoshop", "mask_png": str(self.mask_png),
+                              "children": [transfer["source"]]}
+        for tile in (None, {"u": 2, "v": 1, "udim": 1013}):
+            if tile:
+                payload["painter"]["context"]["uv_tile"] = tile
+            self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+            stack = _LayerStack(_TargetNode(_Stack(_NamedValue("BaseColor"))))
+            apply_transfer_plan(load_transfer_plan(self.manifest), self.painter(stack))
+            self.assertEqual(len(stack.fills), 3)
+            for fill in stack.fills:
+                if tile:
+                    self.assertIsNotNone(fill.projection)
+                    self.assertEqual(fill.projection.uv_wrapping_mode, "none")
+                    self.assertEqual(fill.projection.uv_transformation.offset, [2, 1])
+                else:
+                    self.assertIsNone(fill.projection)
+
+    def test_transfer_rejects_inconsistent_tile_coordinates(self):
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["painter"]["context"]["uv_tile"] = {"u": 0, "v": 1, "udim": 1001}
+        self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+        with self.assertRaisesRegex(DesktopTransferError, "uv_tile"):
+            load_transfer_plan(self.manifest)
+
     def test_plan_preserves_painter_address_and_photoshop_layer_state(self):
         plan = load_transfer_plan(self.manifest)
 
@@ -300,9 +333,9 @@ class DesktopTransferTests(unittest.TestCase):
         point = SimpleNamespace(key="0", items=(0,), target_name="Base")
         prepared = SimpleNamespace(
             plan=SimpleNamespace(channel="BaseColor"), points=(point,), rendered=({"build_request": {}},),
-            settings={}, output_dir=self.root, painter=None,
+            settings={}, output_dir=self.root / "match", painter=None,
         )
-        progress = self.root / desktop_transfer.MATCH_PROGRESS_FILE
+        progress = prepared.output_dir / desktop_transfer.MATCH_PROGRESS_FILE
         with mock.patch.object(desktop_transfer.painter_look, "rewrite_insertion"):
             desktop_transfer._rewrite_inserts(prepared, {"success": True, "backdrops": [{"key": "0", "png": None}]})
         self.assertEqual(json.loads(progress.read_text(encoding="utf-8")), {"completed": 1, "total": 1, "done": False})
@@ -310,7 +343,7 @@ class DesktopTransferTests(unittest.TestCase):
         # A failed Apply still ends the wait, or Photoshop would sit two minutes.
         with self.assertRaises(DesktopTransferError):
             desktop_transfer.finish_transfer(prepared, backdrop_result={"success": False, "errors": []})
-        self.assertTrue(json.loads(progress.read_text(encoding="utf-8"))["done"])
+        self.assertFalse(progress.exists())
 
     def _stack_top_manifest(self, **changes):
         payload = json.loads(self.manifest.read_text(encoding="utf-8"))
@@ -463,6 +496,7 @@ class DesktopTransferTests(unittest.TestCase):
     def test_painter_renders_for_the_psd_at_the_applys_render_scale(self):
         payload = json.loads(self.manifest.read_text(encoding="utf-8"))
         payload["render_scale"] = 2
+        payload["painter"]["context"]["uv_tile"] = {"u": 1, "v": 0, "udim": 1002}
         payload["photoshop"]["document"].update({"width": 2048, "height": 2048})
         payload["transfers"] = [{
             "order": 0, "direction": "painter_to_photoshop", "insertion": "after",
@@ -479,10 +513,12 @@ class DesktopTransferTests(unittest.TestCase):
                      "build_request": {"layers": [node]}}]
         settings = {"dilation": 3}
         with mock.patch.object(desktop_transfer.exporter, "export_desktop_nodes", return_value=rendered) as export:
-            rendered, output_dir = desktop_transfer._render_photoshop_items(plan, settings)
+            output_dir = self.root / "work"
+            rendered = desktop_transfer._render_photoshop_items(plan, settings, output_dir)
         launch = desktop_transfer._write_transfer_request(desktop_transfer.PreparedTransfer(
             plan=plan, painter=None, settings=settings, rendered=tuple(rendered), output_dir=output_dir,
         ))
+        self.assertEqual(export.call_args.args[1]["uv_tile"], payload["painter"]["context"]["uv_tile"])
         settings = export.call_args.args[3]
         self.assertEqual(settings["render_scale"], 2)
         self.assertEqual(settings["psd_resolution"], [2048, 2048])
@@ -492,6 +528,44 @@ class DesktopTransferTests(unittest.TestCase):
         probe = QtGui.QImage(request["placement_probe"])
         self.assertEqual((probe.width(), probe.height()), (2048, 2048))
 
+    def test_cancel_and_retry_never_share_photoshop_work(self):
+        from sp_plugin.rizum_sp_to_ps import desktop_transfer as transfer
+
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["transfers"] = [{
+            "direction": "painter_to_photoshop", "insertion": "after",
+            "source": {"host": "substance_painter", "id": "2b", "kind": "FillLayer"},
+            "target": {"host": "photoshop", "id": "101", "kind": "pixel"},
+        }]
+        self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+        def render(directory, *_args, **_kwargs):
+            directory.mkdir(parents=True)
+            png = directory / "layer.png"
+            png.write_bytes(b"png")
+            return [{"png": str(png), "build_request": {"layers": [{"asset": {"path": str(png)}}]}}]
+
+        with mock.patch.object(transfer.exporter, "export_desktop_nodes", side_effect=render):
+            first = transfer.begin_transfer(self.manifest, painter=self.painter(None))
+            second = transfer.begin_transfer(self.manifest, painter=self.painter(None))
+            self.assertNotEqual(first.output_dir, second.output_dir)
+            self.assertFalse(second.backdrop_launch.result_path.exists())
+            self.assertFalse((second.output_dir / transfer.MATCH_PROGRESS_FILE).exists())
+            for prepared in (first, second):
+                for launch in (prepared.backdrop_launch, transfer._write_transfer_request(prepared)):
+                    for path in (launch.request_path, launch.launcher_path, launch.progress_path, launch.result_path):
+                        self.assertEqual(path.parent, prepared.output_dir)
+                    self.assertIn(json.dumps(str(launch.request_path)), launch.launcher_path.read_text(encoding="utf-8"))
+            first.backdrop_launch.result_path.write_text("late", encoding="utf-8")
+            (first.output_dir / "backdrop_0.png").write_bytes(b"late")
+            transfer.release_backdrop_script(first)
+            self.assertFalse(first.output_dir.exists())
+            self.assertTrue(second.backdrop_launch.request_path.exists())
+            self.assertFalse(second.backdrop_launch.result_path.exists())
+            self.assertFalse((second.output_dir / "backdrop_0.png").exists())
+            with self.assertRaises(transfer.exporter.ExportCancelled):
+                transfer.begin_transfer(self.manifest, painter=self.painter(None), cancelled=lambda: True)
+            self.assertEqual([path for path in self.root.iterdir() if path.is_dir()], [second.output_dir])
+
     def test_cancel_after_the_render_stops_before_painter_is_edited(self):
         from sp_plugin.rizum_sp_to_ps import desktop_transfer, exporter
 
@@ -499,8 +573,7 @@ class DesktopTransferTests(unittest.TestCase):
             is_open=lambda: True, is_in_edition_state=lambda: True,
             get_uuid=lambda: "project-1", file_path=lambda: "C:/projects/example.spp",
         ))
-        with mock.patch.object(desktop_transfer, "_render_photoshop_items", return_value=([], None)), \
-                mock.patch.object(desktop_transfer, "apply_transfer_plan") as apply:
+        with mock.patch.object(desktop_transfer, "apply_transfer_plan") as apply:
             with self.assertRaises(exporter.ExportCancelled):
                 desktop_transfer.begin_transfer(self.manifest, painter=painter, cancelled=lambda: True)
             prepared = desktop_transfer.begin_transfer(self.manifest, painter=painter)

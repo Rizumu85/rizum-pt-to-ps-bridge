@@ -1,6 +1,6 @@
 import { t } from "./i18n"
 import { existsSync } from "node:fs"
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { Readable } from "node:stream"
 
@@ -12,7 +12,6 @@ import {
   type LayerNode,
 } from "./model"
 import {
-  clearTransferDirectory,
   readPhotoshopDocument,
   renderPhotoshopTransfer,
   type PhotoshopDocument,
@@ -31,12 +30,15 @@ export type SessionOptions = {
   renderScale?: RenderScale
 }
 
+type UvTile = { u: number; v: number; udim: number }
+
 export type PainterContext = {
   id: string
   textureSet: string
   stack: string
   channel: string
   channelLabel: string
+  uvTile?: UvTile
   subtitle: string
   nodes: LayerNode[]
   /** The PSD Painter remembers for this target, if any. */
@@ -198,7 +200,7 @@ export type PainterReply =
   | { type: "refresh" }
 
 export type PainterLink = {
-  request: (type: "connect_photoshop" | "apply", fields?: Record<string, string>, onProgress?: (progress: ApplyProgress) => void) => Promise<PainterReply>
+  request: (type: "connect_photoshop" | "apply", fields?: Record<string, string | UvTile>, onProgress?: (progress: ApplyProgress) => void) => Promise<PainterReply>
   /** Asks Painter to stop the pending Apply; it answers that Apply, not this. */
   cancelApply: () => void
 }
@@ -330,6 +332,20 @@ function parsePainterReply(line: string): PainterReply | Error {
   return new Error(`Painter sent an unsupported Bridge reply: ${String(reply.type)}`)
 }
 
+// Painter first reads imported PNGs when it computes the fill, which can be
+// after its Apply reply. A tree refresh must leave the last import available.
+export async function clearPreviousApplies(outputPath: string): Promise<void> {
+  const parent = path.dirname(outputPath)
+  const entries = await readdir(parent, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^apply-[a-zA-Z0-9]{6}$/.test(entry.name)) continue
+    const directory = path.join(parent, entry.name)
+    if (existsSync(path.join(directory, path.basename(outputPath)))) {
+      await rm(directory, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}
+
 /**
  * Hands one Apply to Painter and reloads both trees from what Painter reports,
  * so the mapper stays open for the next mapping instead of closing on Apply.
@@ -343,22 +359,30 @@ export async function applyTransfer(
   renderScale: RenderScale = 1,
   signal?: AbortSignal,
 ): Promise<ApplyOutcome> {
-  let manifest: string
+  if (!session.outputPath) throw new Error("The transfer session has no output path")
+  if (signal?.aborted) return cancelledOutcome()
+  const parent = path.dirname(session.outputPath)
+  await ensureDirectory(parent)
+  await clearPreviousApplies(session.outputPath)
+  const directory = await mkdtemp(path.join(parent, "apply-"))
+  const cancel = () => link.cancelApply()
+  let keepFiles = false
+  let reply: PainterReply
   try {
-    manifest = await writeTransferManifest(session, state, painterContextId, onProgress, renderScale, signal)
+    const outputPath = path.join(directory, path.basename(session.outputPath))
+    const manifest = await writeTransferManifest({ ...session, outputPath }, state, painterContextId, onProgress, renderScale, signal)
+    if (signal?.aborted) return cancelledOutcome()
+    onProgress?.({ message: t("Waiting for Painter...") })
+    signal?.addEventListener("abort", cancel)
+    keepFiles = true
+    reply = await link.request("apply", { manifest }, onProgress)
+    if (reply.type === "apply_cancelled") keepFiles = false
   } catch (error) {
     if (error instanceof ApplyCancelled) return cancelledOutcome()
     throw error
-  }
-  if (signal?.aborted) return cancelledOutcome()
-  onProgress?.({ message: t("Waiting for Painter...") })
-  const cancel = () => link.cancelApply()
-  signal?.addEventListener("abort", cancel)
-  let reply: PainterReply
-  try {
-    reply = await link.request("apply", { manifest }, onProgress)
   } finally {
     signal?.removeEventListener("abort", cancel)
+    if (!keepFiles) await rm(directory, { recursive: true, force: true }).catch(() => {})
   }
   // Painter stops only while nothing has been written, so the tree and the
   // mappings stand as they were; the refreshed snapshot is not needed.
@@ -394,7 +418,10 @@ export async function connectPhotoshop(
 ): Promise<BridgeSession | null> {
   // Painter remembers the PSD for the target the mapper is showing.
   const reply = await link.request("connect_photoshop", context
-    ? { texture_set: context.textureSet, stack: context.stack, channel: context.channel }
+    ? {
+        texture_set: context.textureSet, stack: context.stack, channel: context.channel,
+        ...(context.uvTile && { uv_tile: context.uvTile }),
+      }
     : {})
   if (reply.type === "photoshop_connect_cancelled") return null
   if (reply.type === "photoshop_connect_failed") throw new Error(reply.message)
@@ -422,9 +449,6 @@ export async function writeTransferManifest(
 
   // Photoshop pixels are rendered only for what the user mapped, at Apply.
   const assets = path.join(path.dirname(session.outputPath), "photoshop_assets")
-  if (state.mappings.some(mapping => mapping.direction === "photoshop_to_painter")) {
-    await clearTransferDirectory(assets)
-  }
   const warnings: string[] = []
   const transfers = []
   const reads = state.mappings.filter(mapping => mapping.direction === "photoshop_to_painter").length
@@ -466,6 +490,7 @@ export async function writeTransferManifest(
         stack: painterContext.stack,
         channel: painterContext.channel,
         channel_label: painterContext.channelLabel,
+        uv_tile: painterContext.uvTile,
       },
     },
     transfers,
@@ -477,8 +502,7 @@ export async function writeTransferManifest(
   return session.outputPath
 }
 
-async function writeAtomicJson(filePath: string, payload: unknown): Promise<void> {
-  const directory = path.dirname(filePath)
+async function ensureDirectory(directory: string): Promise<void> {
   try {
     await mkdir(directory, { recursive: true })
   } catch (error) {
@@ -488,11 +512,12 @@ async function writeAtomicJson(filePath: string, payload: unknown): Promise<void
     const existing = await stat(directory).catch(() => null)
     if (!existing?.isDirectory()) throw error
   }
+}
+
+async function writeAtomicJson(filePath: string, payload: unknown): Promise<void> {
+  await ensureDirectory(path.dirname(filePath))
   const temporaryPath = `${filePath}.tmp-${process.pid}`
   await writeFile(temporaryPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8")
-  // Painter reads this file when the Apply request names it. The rename
-  // replaces the last Apply's manifest in one step (also on Windows), so a
-  // failed write never leaves a half-written one under that name.
   await rename(temporaryPath, filePath)
 }
 
@@ -513,7 +538,9 @@ async function readDocumentMap(file: string): Promise<Map<string, string>> {
   for (const value of arrayValue(map.documents)) {
     const record = objectValue(value)
     const psd = textValue(record.psd)
-    if (psd) documents.set(painterContextKey(textValue(record.texture_set), textValue(record.stack), textValue(record.channel)), psd)
+    if (psd) documents.set(painterContextKey(
+      textValue(record.texture_set), textValue(record.stack), textValue(record.channel), readTile(record.uv_tile),
+    ), psd)
   }
   return documents
 }
@@ -536,21 +563,22 @@ function painterContexts(snapshot: JsonObject, documents: Map<string, string>): 
     // An empty texture set or channel is a normal project state. Refusing it
     // here stopped the whole window from opening, for every texture set.
     const nodes = requestNodes(arrayValue(record.layers), "", channel)
+    const uvTile = readTile(record.uv_tile)
+    const key = painterContextKey(textureSet, stack, channel, uvTile)
     return {
-      id: painterContextId(textureSet, stack, channel),
+      id: `ctx-${Buffer.from(key, "utf8").toString("base64url")}`,
+      ...(uvTile && { uvTile }),
       textureSet,
       stack,
       channel,
       channelLabel,
-      subtitle: painterContextSubtitle(textureSet, stack, channelLabel),
+      subtitle: painterContextSubtitle(textureSet, stack, channelLabel, uvTile),
       nodes,
-      photoshopDocument: documents.get(painterContextKey(textureSet, stack, channel)) ?? null,
+      photoshopDocument: documents.get(key) ?? null,
     } satisfies PainterContext
   })
 
-  const uniqueContexts = new Set(
-    contexts.map((context) => painterContextKey(context.textureSet, context.stack, context.channel)),
-  )
+  const uniqueContexts = new Set(contexts.map(context => context.id))
   if (uniqueContexts.size !== contexts.length) {
     throw new Error("Painter snapshot contains duplicate texture set / stack / channel contexts")
   }
@@ -593,17 +621,23 @@ function requestNodes(values: unknown[], parentPath: string, channel: string): L
   })
 }
 
-function painterContextSubtitle(textureSet: string, stack: string, channel: string): string {
+function painterContextSubtitle(textureSet: string, stack: string, channel: string, tile?: UvTile): string {
   const stackLabel = stack && stack !== textureSet ? `${textureSet} / ${stack}` : textureSet
-  return `${stackLabel} · ${channel}`
+  return [stackLabel, tile?.udim, channel].filter(part => part !== undefined).join(" · ")
 }
 
-function painterContextId(textureSet: string, stack: string, channel: string): string {
-  return `ctx-${Buffer.from(painterContextKey(textureSet, stack, channel), "utf8").toString("base64url")}`
+function readTile(value: unknown): UvTile | undefined {
+  if (value === undefined) return undefined
+  const { u, v, udim } = objectValue(value)
+  if (typeof u !== "number" || typeof v !== "number" || !Number.isInteger(u) || !Number.isInteger(v)
+      || udim !== 1001 + u + 10 * v) {
+    throw new Error("Invalid Painter uv_tile coordinates or UDIM")
+  }
+  return { u, v, udim }
 }
 
-function painterContextKey(textureSet: string, stack: string, channel: string): string {
-  return JSON.stringify([textureSet, stack, channel])
+function painterContextKey(textureSet: string, stack: string, channel: string, tile?: UvTile): string {
+  return JSON.stringify(tile ? [textureSet, stack, channel, tile.udim] : [textureSet, stack, channel])
 }
 
 function manifestRef(ref: HostLayerRef) {

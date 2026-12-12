@@ -28,7 +28,7 @@ def material_name(record):
 
 
 def exported_documents(export_list_path):
-    """List (project, texture set, stack, channel, PSD) for every request of an export."""
+    """List (project, texture set, stack, channel, PSD, optional UDIM) for every request of an export."""
     try:
         listed = json.loads(Path(export_list_path).read_text(encoding="utf-8")).get("build_requests") or []
     except (OSError, ValueError, AttributeError):
@@ -45,6 +45,7 @@ def exported_documents(export_list_path):
             request.get("stack") or "",
             request.get("channel"),
             request.get("psd_file"),
+            request["uv_tile"]["udim"] if request.get("uv_tile_count", 1) > 1 else None,
         ))
     return documents
 
@@ -79,12 +80,15 @@ class DocumentMemory:
     def dumps(self):
         return json.dumps(self._store, sort_keys=True)
 
-    def _entry(self, project, texture_set, stack):
+    def _entry(self, project, texture_set, stack, udim):
         texture_sets = self._store.setdefault(str(project), {})
-        return texture_sets.setdefault(_texture_set_key(texture_set, stack), {})
+        entry = texture_sets.setdefault(_texture_set_key(texture_set, stack), {})
+        if udim is not None:
+            return entry.setdefault("tiles", {}).setdefault(str(udim), {})
+        return entry
 
-    def remember(self, project, texture_set, stack, channel, path):
-        entry = self._entry(project, texture_set, stack)
+    def remember(self, project, texture_set, stack, channel, path, udim=None):
+        entry = self._entry(project, texture_set, stack, udim)
         channels = entry.setdefault("channels", {})
         default = entry.get("document")
         if not default or not Path(default).is_file():
@@ -95,8 +99,10 @@ class DocumentMemory:
         else:
             channels[channel] = str(path)
 
-    def resolve(self, project, texture_set, stack, channel):
+    def resolve(self, project, texture_set, stack, channel, udim=None):
         entry = self._store.get(str(project), {}).get(_texture_set_key(texture_set, stack), {})
+        if udim is not None:
+            entry = entry.get("tiles", {}).get(str(udim), {})
         for candidate in ((entry.get("channels") or {}).get(channel), entry.get("document")):
             # A moved or deleted PSD falls through instead of failing to open.
             if candidate and Path(candidate).is_file():

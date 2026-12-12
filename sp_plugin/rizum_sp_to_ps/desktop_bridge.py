@@ -123,7 +123,6 @@ class DesktopBridgeController:
             self._trace("preparing_snapshot", reset=True)
             snapshot_path = session_dir / "painter_snapshot.json"
             transfer_path = session_dir / "desktop_transfer.json"
-            transfer_path.unlink(missing_ok=True)
             exporter.write_painter_snapshot(
                 snapshot_path,
                 self.panel.user_settings,
@@ -201,13 +200,16 @@ class DesktopBridgeController:
         self._material_names = {}
         for context in snapshot.get("contexts") or []:
             self._material_names[context.get("texture_set")] = material_name(context)
+            tile = context.get("uv_tile")
             psd = memory.resolve(
                 self._project_key, material_name(context), context.get("stack") or "", context.get("channel"),
+                tile["udim"] if tile else None,
             )
             documents.append({
                 "texture_set": context.get("texture_set"),
                 "stack": context.get("stack") or "",
                 "channel": context.get("channel"),
+                **({"uv_tile": tile} if tile else {}),
                 "psd": psd,
             })
         exporter.write_json_atomic(self._documents_path, {"schema_version": 1, "documents": documents})
@@ -264,6 +266,7 @@ class DesktopBridgeController:
             context.get("stack") or "",
             context.get("channel"),
             str(source_path),
+            context["uv_tile"]["udim"] if context.get("uv_tile") else None,
         )
         settings = self.QtCore.QSettings(SETTINGS_ORG, SETTINGS_APP)
         settings.setValue(PHOTOSHOP_DIR_KEY, str(source_path.parent))
@@ -376,11 +379,6 @@ class DesktopBridgeController:
             ))
             return
         self._trace("photoshop_transfer_ready", str(count))
-        if payload.get("saved") is True:
-            # Photoshop saved the inserted layers into the PSD, so the PNGs
-            # rendered for them are no longer needed. A failed or unsaved
-            # insert keeps them for a retry or a look.
-            shutil.rmtree(desktop_transfer.transfer_assets_dir(transfer.photoshop_launch), ignore_errors=True)
         self._clear_photoshop_export()
         warnings = list(transfer.warnings) + [str(value) for value in payload.get("warnings", [])]
         if payload.get("saved") is not True and not payload.get("warnings"):
@@ -404,7 +402,10 @@ class DesktopBridgeController:
     def _clear_photoshop_export(self):
         job = self._photoshop_job
         self._photoshop_job = None
+        transfer = self._pending_transfer_result
         self._pending_transfer_result = None
+        if transfer is not None:
+            shutil.rmtree(transfer.photoshop_launch.request_path.parent, ignore_errors=True)
         prepared = self._pending_prepared
         self._pending_prepared = None
         if prepared is not None:
@@ -492,7 +493,7 @@ class DesktopBridgeController:
         if request_type == "connect_photoshop":
             # The PSD is remembered for the Painter target the mapper shows.
             self._connect_context = {
-                key: request.get(key) for key in ("texture_set", "stack", "channel")
+                key: request.get(key) for key in ("texture_set", "stack", "channel", "uv_tile")
             }
             self.QtCore.QTimer.singleShot(0, self._open_photoshop_picker)
         elif request_type == "apply" and request.get("manifest"):
@@ -568,6 +569,7 @@ class DesktopBridgeController:
         except Exception as exc:
             launched, message = False, str(exc)
         if not launched:
+            desktop_transfer.release_backdrop_script(prepared)
             self._finish_apply("apply_failed", message)
             return
         self._trace("photoshop_backdrop_requested", str(prepared.backdrop_launch.launcher_path))

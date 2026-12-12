@@ -16,6 +16,7 @@ __RIZUM_TARGET_RUNTIME__
     app.displayDialogs = DialogModes.NO;
 
     try {
+        if (!File(requestPath).exists) return;
         publishProgress("reading_request", 0, 0);
         var request = readJson(requestPath);
         if (!request || request.request_type !== "photoshop_backdrop_request") {
@@ -36,6 +37,7 @@ __RIZUM_TARGET_RUNTIME__
         }
         publishProgress("reading_backdrop", 0, points.length);
         for (index = 0; index < points.length; index += 1) {
+            if (!File(requestPath).exists) return;
             var copy = document.duplicate("PT Bridge backdrop", false);
             try {
                 var png = folder + "/backdrop_" + index + ".png";
@@ -52,23 +54,39 @@ __RIZUM_TARGET_RUNTIME__
     } catch (error) {
         result.errors.push({ name: requestPath, message: errorMessage(error) });
     } finally {
-        writeJsonAtomic(resultPath, result);
-        // Painter now matches its look over what was read, while Photoshop,
-        // already in front, would show nothing until the insert opens its own
-        // window: the user took that for a finished Apply. Painter writes its
-        // progress until done; two quiet minutes mean it is gone.
-        if (result.success) {
-            waitForPainter(folder + "/painter_match_progress.json", 120000);
+        try {
+            if (File(requestPath).exists) {
+                writeJsonAtomic(resultPath, result);
+                if (result.success) {
+                    waitForPainter(folder + "/painter_match_progress.json", 120000);
+                }
+            }
+        } catch (error) {
+            // Cancel can remove this Apply between the existence check and rename.
+            if (File(requestPath).exists) throw error;
+        } finally {
+            closeProgress();
+            app.displayDialogs = previousDialogs;
+            // On Windows a save still in progress can outlive Painter's cleanup.
+            if (!File(requestPath).exists) {
+                var files = [progressPath, resultPath, progressPath + ".tmp", resultPath + ".tmp"];
+                for (var i = 0; i < result.backdrops.length; i += 1) {
+                    files.push(result.backdrops[i].png);
+                }
+                for (i = 0; i < files.length; i += 1) {
+                    var file = File(files[i]);
+                    if (file.exists) file.remove();
+                }
+                File(requestPath).parent.remove();
+            }
         }
-        closeProgress();
-        app.displayDialogs = previousDialogs;
     }
 
     function waitForPainter(path, quietLimit) {
         var seen = null;
         var quietSince = new Date().getTime();
         showProgress(progressLine("matching"), 0);
-        while (new Date().getTime() - quietSince < quietLimit) {
+        while (File(requestPath).exists && new Date().getTime() - quietSince < quietLimit) {
             var state = null;
             try {
                 state = readJson(path);

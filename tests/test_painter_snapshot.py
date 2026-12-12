@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from sp_plugin.rizum_sp_to_ps.exporter import _build_painter_snapshot, _channel_content, _snapshot_opacities
+from sp_plugin.rizum_sp_to_ps.exporter import _build_export_requests, _build_painter_snapshot, _channel_content, _snapshot_opacities
 
 
 class _Named:
@@ -103,6 +103,12 @@ class _Project:
 
 
 class PainterSnapshotTests(unittest.TestCase):
+    @patch("sp_plugin.rizum_sp_to_ps.exporter._used_channel_identifier_set", return_value=None)
+    def test_export_keeps_the_tile_count_before_empty_tiles_are_dropped(self, _used_channels):
+        modules = {"textureset": _TextureSets(), "layerstack": _LayerStack(), "project": _Project()}
+        requests = _build_export_requests(modules, {})
+        self.assertEqual([item["uv_tile_count"] for item in requests], [2, 2, 2, 2])
+
     def test_snapshot_opacity_is_channel_specific_percent_even_below_one_percent(self):
         nodes = [{"opacity": {"BaseColor": 0.01, "Normal": 0.65}, "children": [
             {"opacity": {"BaseColor": 0.005}}, {"opacity": None},
@@ -131,7 +137,7 @@ class PainterSnapshotTests(unittest.TestCase):
         "sp_plugin.rizum_sp_to_ps.exporter._used_channel_identifier_set",
         return_value=None,
     )
-    def test_snapshot_keeps_one_layer_tree_per_stack_channel(self, _used_channels):
+    def test_snapshot_addresses_each_tile_of_each_stack_channel(self, _used_channels):
         snapshot = _build_painter_snapshot(
             {
                 "textureset": _TextureSets(),
@@ -148,12 +154,23 @@ class PainterSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot["active_context"], {"texture_set": "M_body", "stack": ""})
         self.assertEqual(snapshot["project"]["uuid"], "project-uuid")
         self.assertEqual(
-            [context["channel"] for context in snapshot["contexts"]],
-            ["BaseColor", "Normal"],
+            [(context["channel"], context["uv_tile"]) for context in snapshot["contexts"]],
+            [(channel, {"u": u, "v": 0, "udim": 1001 + u})
+             for channel in ("BaseColor", "Normal") for u in (0, 1)],
         )
-        self.assertEqual(len(snapshot["contexts"][0]["uv_tiles"]), 2)
         self.assertEqual(snapshot["contexts"][0]["layers"][0]["uid_hex"], "2a")
+
+    @patch("sp_plugin.rizum_sp_to_ps.exporter._used_channel_identifier_set", return_value=None)
+    def test_one_explicit_tile_keeps_the_original_context(self, _used_channels):
+        sets = _TextureSets()
+        sets.all_texture_sets = [_TextureSet()]
+        sets.all_texture_sets[0].all_uv_tiles = [_UvTile(1, "1002")]
+        snapshot = _build_painter_snapshot(
+            {"textureset": sets, "layerstack": _LayerStack(), "project": _Project()}, {},
+        )
         self.assertEqual(len(snapshot["contexts"]), 2)
+        self.assertNotIn("uv_tile", snapshot["contexts"][0])
+        self.assertEqual(snapshot["contexts"][0]["uv_tiles"][0]["udim"], 1002)
 
 
 if __name__ == "__main__":

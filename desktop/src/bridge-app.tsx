@@ -891,8 +891,11 @@ function bridgeStateForContext(
   })
 }
 
+// A UDIM tile has its own PSD, so it is chosen with the texture set, beside
+// which the channel list stays the same for every tile.
 function painterStackId(context: PainterContext): string {
-  return context.stack ? `${context.textureSet} / ${context.stack}` : context.textureSet
+  const stack = context.stack ? `${context.textureSet} / ${context.stack}` : context.textureSet
+  return context.uvTile ? `${stack} · ${context.uvTile.udim}` : stack
 }
 
 function uniqueStackOptions(contexts: PainterContext[]): ContextOption[] {
@@ -900,10 +903,7 @@ function uniqueStackOptions(contexts: PainterContext[]): ContextOption[] {
   for (const context of contexts) {
     const value = painterStackId(context)
     if (options.has(value)) continue
-    options.set(value, {
-      value,
-      label: context.stack ? `${context.textureSet} / ${context.stack}` : context.textureSet,
-    })
+    options.set(value, { value, label: value })
   }
   return [...options.values()]
 }

@@ -9,7 +9,7 @@ from sp_plugin.rizum_sp_to_ps import exporter
 
 
 class DesktopNodeExportTests(unittest.TestCase):
-    def export(self, layer, render):
+    def export(self, layer, render, tile=None):
         """Run export_desktop_nodes on one preview layer; render(node, png_dir) writes assets."""
         preview = {
             "texture_set": "M_body",
@@ -18,6 +18,9 @@ class DesktopNodeExportTests(unittest.TestCase):
             "udim": 1001,
             "layers": [layer],
         }
+        previews = [preview]
+        if tile:
+            previews.append({**preview, "udim": 1012, "layers": [{**layer, "name": "Second"}]})
         captured = {}
 
         def build_request(item_preview, bundle, settings):
@@ -42,7 +45,7 @@ class DesktopNodeExportTests(unittest.TestCase):
         ), mock.patch.object(
             exporter, "_iter_stack_records", return_value=[]
         ), mock.patch.object(
-            exporter, "_build_export_requests", return_value=[preview]
+            exporter, "_build_export_requests", return_value=previews
         ), mock.patch.object(
             exporter, "build_request_from_preview", side_effect=build_request
         ), mock.patch.object(
@@ -56,13 +59,25 @@ class DesktopNodeExportTests(unittest.TestCase):
         ):
             result = exporter.export_desktop_nodes(
                 directory,
-                {"texture_set": "M_body", "stack": "", "channel": "BaseColor"},
+                {"texture_set": "M_body", "stack": "", "channel": "BaseColor", "uv_tile": tile},
                 [layer["uid_hex"]],
                 {"channels": ["Normal"], "export_uv_map": True},
             )
             # A transfer inserts into an existing PSD: no UV wireframe to draw.
             self.assertNotIn("export_uv_map", captured["settings"])
             return captured["node"], result
+
+    def test_render_uses_the_mapped_tile_and_refuses_a_removed_one(self):
+        layer = {"uid_hex": "2c", "name": "First"}
+
+        def render(node, png):
+            node["asset"] = {"path": str(png / "layer.png")}
+
+        with self.subTest("mapped"):
+            node, _ = self.export(layer, render, {"u": 1, "v": 1, "udim": 1012})
+            self.assertEqual(node["name"], "Second")
+        with self.subTest("removed"), self.assertRaisesRegex(ValueError, "1013"):
+            self.export(layer, render, {"u": 2, "v": 1, "udim": 1013})
 
     def test_apply_never_traverses_an_unrelated_texture_set(self):
         other = SimpleNamespace(name="Other", all_stacks=mock.Mock(return_value=[]))

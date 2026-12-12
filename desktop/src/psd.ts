@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import {
@@ -337,10 +337,6 @@ export async function renderPhotoshopTransfer(
     }
   }
   return record
-}
-
-export async function clearTransferDirectory(directory: string): Promise<void> {
-  await rm(directory, { recursive: true, force: true })
 }
 
 function safeName(value: string): string {

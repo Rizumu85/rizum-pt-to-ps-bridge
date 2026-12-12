@@ -634,7 +634,7 @@ class BridgePanel:
         # rule: the first PSD of a texture set serves all its channels, and a
         # different one exported for a channel belongs to that channel alone.
         built = set((result or {}).get("built") or []) if isinstance(result, dict) else set()
-        linked = [entry for entry in exported if entry[-1] in built]
+        linked = [entry for entry in exported if entry[4] in built]
         if not linked:
             return
         store = self._document_store()

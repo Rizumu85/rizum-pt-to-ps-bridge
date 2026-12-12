@@ -6,6 +6,7 @@ import { allowPainterForeground } from "./foreground"
 import { metrics } from "./theme"
 import {
   applyTransfer,
+  clearPreviousApplies,
   connectPhotoshop,
   createPainterLink,
   failedBridgeSession,
@@ -23,6 +24,7 @@ try {
   const options = parseSessionOptions(Bun.argv.slice(2))
   defaultRenderScale = options.renderScale ?? 1
   session = await loadBridgeSession(options)
+  await clearPreviousApplies(session.outputPath)
 } catch (error) {
   session = failedBridgeSession(error)
 }

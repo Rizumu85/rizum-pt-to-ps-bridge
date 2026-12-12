@@ -17,7 +17,7 @@ DOCUMENT = [
 
 
 class PhotoshopBackdropTests(unittest.TestCase):
-    def read(self, *points):
+    def read(self, *points, cancel=""):
         """What the saved backdrop of each point shows: visible layers with their folders."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -35,16 +35,27 @@ class PhotoshopBackdropTests(unittest.TestCase):
             completed = subprocess.run(
                 ["node", str(HOST), str(launch.launcher_path), str(request)],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_DOCUMENT": json.dumps(DOCUMENT)},
+                env={**os.environ, "FAKE_DOCUMENT": json.dumps(DOCUMENT), "CANCEL_MATCH": cancel},
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             host = json.loads(completed.stdout)
             # The mapped PSD is read, never changed, and no duplicate stays open.
             # The script then follows Painter's matching until Painter is done.
+            if cancel:
+                self.assertEqual(host, {"untouched": True, "open": 1, "waits": 1 if cancel == "wait" else 0})
+                self.assertFalse(list(root.glob("backdrop_*.png")))
+                self.assertFalse(launch.result_path.exists())
+                self.assertFalse(launch.progress_path.exists())
+                return
             self.assertEqual(host, {"untouched": True, "open": 1, "waits": 2})
             result = json.loads(launch.result_path.read_text(encoding="utf-8"))
             self.assertTrue(result["success"], result["errors"])
             return [json.loads(Path(item["png"]).read_text(encoding="utf-8")) for item in result["backdrops"]]
+
+    def test_discarded_request_ends_the_wait_without_a_later_apply(self):
+        for phase in ("wait", "save"):
+            with self.subTest(phase):
+                self.read(([2], "Base", "before"), cancel=phase)
 
     def test_the_backdrop_is_everything_below_the_insertion_place(self):
         before_base, after_base, before_pass_bottom = self.read(

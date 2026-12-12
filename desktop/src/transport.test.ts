@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
@@ -14,6 +14,7 @@ import { writeFeaturePsd } from "./test-psd"
 import {
   PAINTER_REQUEST_MARKER,
   applyTransfer,
+  clearPreviousApplies,
   connectPhotoshop,
   createPainterLink,
   failedBridgeSession,
@@ -491,7 +492,7 @@ describe("Painter link", () => {
     expect(closed).toHaveBeenCalledOnce()
   })
 
-  it("applies through Painter and reloads both trees from its reply", async () => {
+  it("reloads both trees and retains imported pixels until the next Apply", async () => {
     const outputDir = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-apply-"))
     const session = await loadBridgeSession({
       painterSnapshot: path.join(fixtureDir, "painter_snapshot.json"),
@@ -499,17 +500,25 @@ describe("Painter link", () => {
       output: path.join(outputDir, "desktop_transfer.json"),
     })
     const mapped = transferBetweenHosts(session.state, "photoshop:ps:101", "substance_painter:sp-working")
-    const requests: unknown[] = []
+    const requests: string[] = []
+    const pixels: string[] = []
     const reply = (type: "applied" | "apply_failed") => ({
-      request: async (kind: string, fields?: Record<string, string>) => {
-        requests.push({ kind, ...fields })
+      request: async (kind: string, fields?: Record<string, unknown>) => {
+        expect(kind).toBe("apply")
+        const manifest = String(fields?.manifest)
+        requests.push(manifest)
+        const payload = JSON.parse(await readFile(manifest, "utf8"))
+        const { png, mask_png } = payload.transfers[0].source
+        expect(png).toContain(path.dirname(manifest))
+        pixels.push(png, mask_png)
+        if (requests.length === 2) await expect(readFile(requests[0])).rejects.toMatchObject({ code: "ENOENT" })
         return { type, message: `${type} message`, snapshot: path.join(fixtureDir, "painter_snapshot.json") }
       },
       cancelApply: () => {},
     })
 
     const done = await applyTransfer(session, mapped, session.initialPainterContextId, reply("applied"))
-    expect(requests[0]).toEqual({ kind: "apply", manifest: path.join(outputDir, "desktop_transfer.json") })
+    for (const png of pixels) expect((await readFile(png)).length).toBeGreaterThan(0)
     expect(done).toMatchObject({ message: "applied message", failed: false })
     expect(done.session?.state.mappings).toEqual([])
     expect(done.session?.photoshop?.path).toBe(session.photoshop?.path)
@@ -517,6 +526,21 @@ describe("Painter link", () => {
     const failed = await applyTransfer(session, mapped, session.initialPainterContextId, reply("apply_failed"))
     expect(failed).toMatchObject({ message: "apply_failed message", failed: true })
     expect(failed.session).not.toBeNull()
+    expect(path.dirname(requests[0])).not.toBe(path.dirname(requests[1]))
+    for (const png of pixels.slice(0, 2)) await expect(readFile(png)).rejects.toMatchObject({ code: "ENOENT" })
+    // A failed Photoshop insert can follow a successful Painter import.
+    for (const png of pixels.slice(2)) expect((await readFile(png)).length).toBeGreaterThan(0)
+    expect(await readdir(outputDir)).toEqual([path.basename(path.dirname(requests[1]))])
+  })
+
+  it("cleans only earlier Apply folders for this output when the mapper starts", async () => {
+    const parent = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-start-"))
+    const previous = await mkdtemp(path.join(parent, "apply-"))
+    const unrelated = await mkdtemp(path.join(parent, "apply-"))
+    await writeFile(path.join(previous, "desktop_transfer.json"), "{}")
+    await writeFile(path.join(unrelated, "other.json"), "{}")
+    await clearPreviousApplies(path.join(parent, "desktop_transfer.json"))
+    expect(await readdir(parent)).toEqual([path.basename(unrelated)])
   })
 
   it("cancels an Apply: before Painter is asked, and while Painter renders", async () => {
@@ -545,6 +569,7 @@ describe("Painter link", () => {
     }
     const stopped = await applyTransfer(session, mapped, session.initialPainterContextId, link, undefined, 1, during.signal)
     expect(cancelApply).toHaveBeenCalledOnce()
+    expect(await readdir(outputDir)).toEqual([])
     // The mappings stay pending: nothing was written, so the tree is not reloaded.
     expect(stopped).toMatchObject({ cancelled: true, failed: false, session: null, message: "Stopped" })
   })
@@ -615,6 +640,46 @@ describe("Painter link", () => {
     expect(connected?.photoshop?.name).toBe("photoshop_document.psd")
     expect(connected).not.toHaveProperty("failed")
     await expect(loadBridgeSession({ painterSnapshot, photoshopDocument: psd })).rejects.toThrow()
+  })
+
+  it("keeps tile ids and documents stable across reordering, Connect and Apply", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-tiles-"))
+    const snapshot = JSON.parse(await readFile(path.join(fixtureDir, "painter_snapshot.json"), "utf8"))
+    const painterSnapshot = path.join(dir, "snapshot.json")
+    const documents = path.join(dir, "documents.json")
+    const psd = path.join(fixtureDir, "photoshop_document.psd")
+    const tiles = [{ u: 0, v: 0, udim: 1001 }, { u: 2, v: 1, udim: 1013 }]
+    const first = snapshot.contexts[0]
+    snapshot.contexts = tiles.map(uv_tile => ({ ...first, uv_tile }))
+    await writeFile(painterSnapshot, JSON.stringify(snapshot))
+    await writeFile(documents, JSON.stringify({ documents: [
+      { ...first, uv_tile: tiles[0], psd }, { ...first, uv_tile: tiles[1], psd: "other.psd" },
+    ] }))
+    const session = await loadBridgeSession({ painterSnapshot, documents })
+    const [a, b] = session.painterContexts
+    expect(a.id).not.toBe(b.id)
+    expect(a.photoshopDocument).toBe(psd)
+    expect(b.photoshopDocument).toBe("other.psd")
+    expect(b.uvTile).toEqual(tiles[1])
+    const request = vi.fn().mockResolvedValue({ type: "photoshop_connect_cancelled" })
+    await connectPhotoshop(session, { request, cancelApply: () => {} }, b)
+    expect(request).toHaveBeenCalledWith("connect_photoshop", expect.objectContaining({ uv_tile: tiles[1] }))
+    const mapped = transferBetweenHosts(session.state, "substance_painter:sp-lighten", "photoshop:ps:103")
+    const manifest = JSON.parse(await readFile(await writeTransferManifest(session, mapped, b.id), "utf8"))
+    expect(manifest.painter.context.uv_tile).toEqual(tiles[1])
+    snapshot.contexts.reverse()
+    await writeFile(painterSnapshot, JSON.stringify(snapshot))
+    const next = await loadBridgeSession({ painterSnapshot })
+    expect(next.painterContexts.map(context => context.id)).toEqual([b.id, a.id])
+  })
+
+  it("rejects a tile that disagrees with its coordinates", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-tiles-"))
+    const snapshot = JSON.parse(await readFile(path.join(fixtureDir, "painter_snapshot.json"), "utf8"))
+    const painterSnapshot = path.join(dir, "snapshot.json")
+    snapshot.contexts[0].uv_tile = { u: 0, v: 1, udim: 1001 }
+    await writeFile(painterSnapshot, JSON.stringify(snapshot))
+    await expect(loadBridgeSession({ painterSnapshot })).rejects.toThrow(/uv_tile/)
   })
 
   it("opens each target's remembered PSD, and none where Painter has none", async () => {

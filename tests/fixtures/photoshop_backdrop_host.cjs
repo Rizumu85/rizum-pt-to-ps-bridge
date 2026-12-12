@@ -14,7 +14,15 @@ function File(filename) {
   return {
     fsName: filename,
     name: path.basename(filename),
-    parent: { fsName: path.dirname(filename) },
+    parent: {
+      fsName: path.dirname(filename),
+      remove() {
+        const dir = path.dirname(filename);
+        if (fs.readdirSync(dir).length) return false;
+        fs.rmdirSync(dir);
+        return true;
+      },
+    },
     get exists() { return fs.existsSync(filename); },
     open(mode) {
       if (mode === "r") return fs.existsSync(filename);
@@ -79,7 +87,10 @@ function makeDocument(name, fullName, layers) {
     app.documents.push(copy);
     return copy;
   };
-  document.saveAs = (file) => { fs.writeFileSync(file.fsName, JSON.stringify(composite(document.layers, []))); };
+  document.saveAs = (file) => {
+    if (process.env.CANCEL_MATCH === "save") fs.unlinkSync(process.argv[3]);
+    fs.writeFileSync(file.fsName, JSON.stringify(composite(document.layers, [])));
+  };
   document.close = () => { document.closed = true; app.documents.splice(app.documents.indexOf(document), 1); };
   return document;
 }
@@ -129,6 +140,10 @@ const matchProgress = path.join(path.dirname(process.argv[3]), "painter_match_pr
 let waits = 0;
 const $ = { sleep() {
   waits += 1;
+  if (process.env.CANCEL_MATCH === "wait" && waits === 1) {
+    fs.unlinkSync(process.argv[3]);
+    return;
+  }
   fs.writeFileSync(matchProgress, JSON.stringify({ completed: waits, total: 2, done: waits >= 2 }));
 } };
 const context = vm.createContext({

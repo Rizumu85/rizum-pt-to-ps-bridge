@@ -118,6 +118,34 @@ class PhotoshopBuildJobTests(unittest.TestCase):
         # The first PSD of the texture set also serves the channels that have none.
         self.assertEqual(memory.resolve("project-1", "M_veil", "", "Roughness"), base)
 
+    def test_build_links_tiles_independently_even_when_only_some_psds_save(self):
+        _, values = self.export_two_channels()
+        requests, saved = [], []
+        for material, tiles in (("Body", [1001, 1002]), ("Head", [1011])):
+            for tile in tiles:
+                for channel in ("BaseColor", "Normal"):
+                    psd = self.root / f"{material}_{channel}_{tile}.psd"
+                    request = psd.with_suffix(".json")
+                    request.write_text(json.dumps({
+                        "project": {"uuid": "project-1"}, "texture_set": material, "stack": "",
+                        "channel": channel, "psd_file": str(psd),
+                        "uv_tile_count": len(tiles),
+                        "uv_tile": {"u": (tile - 1001) % 10, "v": (tile - 1001) // 10, "udim": tile, "is_udim": True},
+                    }), encoding="utf-8")
+                    requests.append({"path": str(request)})
+                    if tile != 1001 or channel != "Normal":
+                        psd.touch()
+                        saved.append(str(psd))
+        self.export_list.write_text(json.dumps({"build_requests": requests}), encoding="utf-8")
+        self.start()
+        self.finish_build(saved)
+        memory = DocumentMemory(values[SETTINGS_KEY])
+        self.assertIsNone(memory.resolve("project-1", "Body", "", "BaseColor"))
+        self.assertEqual(memory.resolve("project-1", "Body", "", "Normal", 1001), saved[0])
+        self.assertEqual(memory.resolve("project-1", "Body", "", "Roughness", 1002), saved[1])
+        self.assertEqual(memory.resolve("project-1", "Body", "", "Normal", 1002), saved[2])
+        self.assertEqual(memory.resolve("project-1", "Head", "", "Normal"), saved[4])
+
     def test_a_psd_photoshop_did_not_save_is_not_linked(self):
         (base, opacity), values = self.export_two_channels()
         self.start()
