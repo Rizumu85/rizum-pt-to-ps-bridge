@@ -508,6 +508,24 @@ class DesktopTransferTests(unittest.TestCase):
                 desktop_transfer.finish_transfer(prepared, cancelled=lambda: True)
         apply.assert_not_called()
 
+    def test_replacing_from_below_also_excludes_the_target_from_inserts_above(self):
+        from sp_plugin.rizum_sp_to_ps import desktop_transfer
+
+        payload = json.loads(self.manifest.read_text(encoding="utf-8"))
+        payload["transfers"] = [
+            {
+                "direction": "painter_to_photoshop", "insertion": placement, "replace": replace,
+                "source": {"host": "substance_painter", "id": uid, "kind": "FillLayer"},
+                "target": {"host": "photoshop", "id": 3, "kind": "layer", "name": "Old"},
+            }
+            for uid, placement, replace in [("a", "before", False), ("b", "after", True), ("c", "after", False)]
+        ]
+        self.manifest.write_text(json.dumps(payload), encoding="utf-8")
+        points = desktop_transfer._insertion_points(load_transfer_plan(self.manifest))
+        self.assertEqual(len(points), 1)
+        self.assertTrue(points[0].replace)
+        self.assertEqual(points[0].items, (0, 2, 1))
+
     def test_photoshop_target_without_layer_id_is_addressed_by_position(self):
         payload = json.loads(self.manifest.read_text(encoding="utf-8"))
         payload["transfers"] = [{

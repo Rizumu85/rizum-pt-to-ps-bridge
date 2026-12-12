@@ -512,18 +512,23 @@ def _render_photoshop_items(plan, settings, progress_callback=None):
 
 def _insertion_points(plan):
     """Group the inserts by the place they land, each in its final order."""
+    def target(item):
+        if item.target_layer_id is not None:
+            return str(item.target_layer_id)
+        return "@" + "/".join(map(str, item.target_index_path))
+
+    replaced = {target(item) for item in plan.photoshop_exports if item.replace}
     grouped = {}
     for index, item in enumerate(plan.photoshop_exports):
-        target = str(item.target_layer_id) if item.target_layer_id is not None else "/".join(map(str, item.target_index_path))
-        key = f"{target}|{item.insertion}"
-        grouped.setdefault(key, (item, []))[1].append(index)
+        # Once the target goes, both sides of it share a single backdrop.
+        anchor = target(item)
+        placement = "before" if anchor in replaced else item.insertion
+        key = f"{anchor}|{placement}"
+        grouped.setdefault(key, (item, [], []))[1 if item.insertion == "before" else 2].append(index)
     points = []
-    for key, (item, indexes) in grouped.items():
-        # The insert replays each drop in turn: "before" places right above
-        # the target, so later drops land below earlier ones; "after" places
-        # right below it and "inside" at the folder's top, so later drops
-        # land above.
-        ordered = tuple(indexes) if item.insertion == "before" else tuple(reversed(indexes))
+    for key, (item, above, below) in grouped.items():
+        # Each after/inside drop lands nearest the anchor.
+        ordered = (*above, *reversed(below))
         points.append(InsertionPoint(
             key=key,
             target_layer_id=item.target_layer_id,
@@ -531,7 +536,7 @@ def _insertion_points(plan):
             target_name=item.target_name,
             insertion=item.insertion,
             items=ordered,
-            replace=any(plan.photoshop_exports[index].replace for index in indexes),
+            replace=target(item) in replaced,
         ))
     return tuple(points)
 
