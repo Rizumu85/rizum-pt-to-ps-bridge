@@ -317,8 +317,9 @@ def export_desktop_nodes(output_dir, context, source_uids, settings=None, progre
     # Mapping chooses an explicit context in Desktop, so stale export-dialog
     # selection filters must not silently hide that source from this operation.
     export_settings = dict(settings or {})
-    for key in ("texture_sets", "stacks", "channels"):
-        export_settings.pop(key, None)
+    export_settings["texture_sets"] = [context["texture_set"]]
+    export_settings["stacks"] = [context.get("stack") or ""]
+    export_settings["channels"] = [context["channel"]]
     # The UV wireframe tops a new export's PSD; a transfer inserts layers into
     # an existing one and never placed it, so drawing it per item was waste.
     export_settings.pop("export_uv_map", None)
@@ -326,19 +327,12 @@ def export_desktop_nodes(output_dir, context, source_uids, settings=None, progre
     modules = _load_painter_modules()
     stack_records = list(_iter_stack_records(modules, export_settings))
     previews = _build_export_requests(modules, export_settings, stack_records)
-    matching = [
-        request
-        for request in previews
-        if request.get("texture_set") == context.get("texture_set")
-        and str(request.get("stack") or "") == str(context.get("stack") or "")
-        and request.get("channel") == context.get("channel")
-    ]
-    if not matching:
+    if not previews:
         raise ValueError(
             "Painter no longer has the mapped texture set / stack / channel context."
         )
 
-    preview = matching[0]
+    preview = previews[0]
     root = Path(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     items = []
@@ -363,8 +357,7 @@ def export_desktop_nodes(output_dir, context, source_uids, settings=None, progre
 
         bundle = root / f"{order + 1:03d}_{_safe_filename(selected.get('name'))}"
         (bundle / "png").mkdir(parents=True, exist_ok=True)
-        item_preview = deepcopy(preview)
-        item_preview["layers"] = [selected]
+        item_preview = {**preview, "layers": [selected]}
         build_request = build_request_from_preview(
             item_preview,
             bundle,

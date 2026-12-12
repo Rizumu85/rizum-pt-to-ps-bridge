@@ -64,6 +64,17 @@ class DesktopNodeExportTests(unittest.TestCase):
             self.assertNotIn("export_uv_map", captured["settings"])
             return captured["node"], result
 
+    def test_apply_never_traverses_an_unrelated_texture_set(self):
+        other = SimpleNamespace(name="Other", all_stacks=mock.Mock(return_value=[]))
+        modules = {
+            "textureset": SimpleNamespace(all_texture_sets=lambda: [other]),
+            "layerstack": object(), "project": object(),
+        }
+        with mock.patch.object(exporter, "_load_painter_modules", return_value=modules):
+            with self.assertRaisesRegex(ValueError, "mapped texture set"):
+                exporter.export_desktop_nodes(".", {"texture_set": "Body", "channel": "BaseColor"}, ["1"])
+        other.all_stacks.assert_not_called()
+
     def test_group_crosses_as_a_folder_of_its_layers(self):
         layer = {
             "uid_hex": "2b", "name": "Working", "kind": "GroupLayer", "bake_policy": "native",
