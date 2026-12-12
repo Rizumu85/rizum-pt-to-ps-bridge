@@ -16,6 +16,7 @@ import {
   applyTransfer,
   connectPhotoshop,
   createPainterLink,
+  failedBridgeSession,
   loadBridgeSession,
   parseSessionOptions,
   renderScalesFor,
@@ -591,6 +592,31 @@ describe("Painter link", () => {
     }, context)).resolves.toBeNull()
   })
 
+  it("marks a failed startup as an error", () => {
+    expect(failedBridgeSession(new Error("Invalid snapshot")).failed).toBe(true)
+  })
+
+  it("keeps the Painter session usable after an unreadable remembered document", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-reconnect-"))
+    const painterSnapshot = path.join(fixtureDir, "painter_snapshot.json")
+    const snapshot = JSON.parse(await readFile(painterSnapshot, "utf8"))
+    const documents = path.join(directory, "documents.json")
+    const psd = path.join(directory, "broken.psd")
+    await writeFile(psd, "incomplete")
+    await writeFile(documents, JSON.stringify({ documents: snapshot.contexts.map((context: object) => ({ ...context, psd })) }))
+    const session = await loadBridgeSession({ painterSnapshot, documents })
+    expect(session.failed).toBe(true)
+    expect(session.photoshop).toBeNull()
+    expect(session.painterContexts.length).toBeGreaterThan(0)
+    const connected = await connectPhotoshop(session, {
+      request: async () => ({ type: "photoshop_connected", psd: path.join(fixtureDir, "photoshop_document.psd") }),
+      cancelApply: () => {},
+    }, session.painterContexts[0])
+    expect(connected?.photoshop?.name).toBe("photoshop_document.psd")
+    expect(connected).not.toHaveProperty("failed")
+    await expect(loadBridgeSession({ painterSnapshot, photoshopDocument: psd })).rejects.toThrow()
+  })
+
   it("opens each target's remembered PSD, and none where Painter has none", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-documents-"))
     const psd = path.join(fixtureDir, "photoshop_document.psd")
@@ -613,6 +639,68 @@ describe("Painter link", () => {
 })
 
 describe("Photoshop layers filled with one colour", () => {
+  async function deepLayer(depth: 16 | 32, red: number[], rle = false) {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-deep-"))
+    const file = path.join(directory, "deep.psd")
+    const channels = [red, [0, 0], [0, 0]].map((values, id) => {
+      const data = Buffer.alloc(2 * depth / 8)
+      values.forEach((value, i) => depth === 16 ? data.writeUInt16BE(value, i * 2) : data.writeFloatBE(value, i * 4))
+      // A single PackBits literal row with its two-byte PSD row length.
+      if (rle) return { id, compression: 1, data: Buffer.from([0, data.length + 1, data.length - 1, ...data]) }
+      return { id, compression: 0, data }
+    })
+    // ag-psd writes only 8-bit headers, but passes raw layer channels through.
+    const bytes = writePsdBuffer({ width: 2, height: 1, children: [{
+      name: "Deep", left: 0, top: 0, right: 2, bottom: 1,
+      rawData: { colorMode: 3, bitsPerChannel: depth, large: false, channels },
+    }] })
+    bytes.writeUInt16BE(depth, 22)
+    await writeFile(file, bytes)
+    const document = await readPhotoshopDocument(file)
+    return async () => (await renderPhotoshopTransfer(document, document.nodes[0], directory, []))!
+  }
+
+  it("keeps uncompressed 16-bit samples in order after thumbnail decoding and a retry", async () => {
+    const render = await deepLayer(16, [0x1234, 0xabcd])
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const png = await readFile((await render()).png!)
+      expect(inflateSync(png.subarray(41, 41 + png.readUInt32BE(33))).readUInt16BE(1)).toBe(0x1234)
+    }
+  })
+
+  it("decodes both bytes of each 16-bit PackBits sample", async () => {
+    const render = await deepLayer(16, [0x1234, 0xabcd], true)
+    const png = await readFile((await render()).png!)
+    const raw = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))
+    expect([raw.readUInt16BE(1), raw.readUInt16BE(9)]).toEqual([0x1234, 0xabcd])
+  })
+
+  it("applies Photoshop mask density to the stored pixels and the area outside the mask", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "pt-bridge-density-"))
+    const file = path.join(directory, "density.psd")
+    await writeFile(file, writePsdBuffer({ width: 2, height: 1, children: [{
+      name: "Masked", vectorFill: { type: "color", color: { r: 255, g: 0, b: 0 } },
+      mask: { left: 0, top: 0, defaultColor: 0, userMaskDensity: 128 / 255,
+        imageData: { width: 1, height: 1, data: new Uint8ClampedArray([128, 128, 128, 255]) } },
+    }] }))
+    const document = await readPhotoshopDocument(file)
+    const source = await renderPhotoshopTransfer(document, document.nodes[0], directory, [])
+    const png = await readFile(source!.mask_png!)
+    expect([pixel8(png, 0, 0), pixel8(png, 1, 0)]).toEqual([[191], [127]])
+  })
+
+  it("encodes a uniform linear 32-bit layer as an sRGB fill", async () => {
+    const render = await deepLayer(32, [0.5, 0.5])
+    expect((await render()).color![0]).toBeCloseTo(0.735357, 5)
+  })
+
+  it("clips HDR highlights and negative values to the PNG range", async () => {
+    const render = await deepLayer(32, [2, -0.25])
+    const png = await readFile((await render()).png!)
+    const raw = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)))
+    expect([raw.readUInt16BE(1), raw.readUInt16BE(9)]).toEqual([65535, 0])
+  })
+
   it("go to Painter as colour fills; a flat shape stays pixels", async () => {
     const size = 8
     const plane = (width: number, height: number, rgba: (x: number, y: number) => number[]) => {

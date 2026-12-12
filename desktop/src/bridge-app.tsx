@@ -97,7 +97,7 @@ export function BridgeApp({
   })), [session.photoshop])
   // A PSD too large for a scale offers only what Painter can render.
   const appliedScale = renderScalesFor(session.photoshop).includes(renderScale) ? renderScale : 1
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState(session.failed === true)
   const pending = useRef(false)
   const [motionIds, setMotionIds] = useState<ReadonlySet<string>>(() => new Set())
   const pointer = useRef<PointerFeed>({ x: 0, y: 0, follow: null, flush: null, returnTo: null })
@@ -763,7 +763,7 @@ export function BridgeApp({
           testId="bridge-status"
           role="status"
           initial={false}
-          animate={{ opacity: status !== session.status || !activePainterContext || selectedIds.size > 0 ? 1 : 0 }}
+          animate={{ opacity: failed || status !== session.status || !activePainterContext || selectedIds.size > 0 ? 1 : 0 }}
           transition={{ duration: 0.14, ease: motionEase }}
           // On the panels' edges, the workspace's one horizontal grid.
           style={{ flexShrink: 0, paddingLeft: metrics.contentPadding, paddingRight: metrics.contentPadding, paddingBottom: 13 }}

@@ -55,6 +55,7 @@ export type BridgeSession = {
   painterContexts: PainterContext[]
   initialPainterContextId: string
   status: string
+  failed?: boolean
   sourceDocument: JsonObject
   targetDocument: JsonObject
 }
@@ -119,7 +120,18 @@ export async function loadBridgeSession(options: SessionOptions): Promise<Bridge
   const documentPath = options.photoshopDocument === undefined
     ? working[0]?.photoshopDocument ?? null
     : options.photoshopDocument
-  const photoshop = documentPath ? await readPhotoshopDocument(documentPath) : null
+  let photoshop: PhotoshopDocument | null = null
+  let documentError: string | undefined
+  if (documentPath) {
+    try {
+      photoshop = await readPhotoshopDocument(documentPath)
+    } catch (error) {
+      // Painter remembers the choice before we can decode it. Keep the snapshot
+      // available for Connect if that choice prevents the next startup.
+      if (options.photoshopDocument !== undefined) throw error
+      documentError = error instanceof Error ? error.message : String(error)
+    }
+  }
   const initialContext = working[0]
   if (!initialContext) throw new Error("Painter snapshot has no addressable contexts")
 
@@ -139,9 +151,10 @@ export async function loadBridgeSession(options: SessionOptions): Promise<Bridge
     photoshopSubtitle: photoshop ? photoshop.name : t("No document connected"),
     painterContexts: contexts,
     initialPainterContextId: initialContext.id,
-    status: photoshop
+    ...(documentError !== undefined ? { failed: true } : {}),
+    status: documentError ?? (photoshop
       ? t("Drag layers between Photoshop and Painter to map a transfer")
-      : t("Connect Photoshop to start mapping layers"),
+      : t("Connect Photoshop to start mapping layers")),
     // Painter renders transfers for this size instead of its own.
     sourceDocument: photoshop ? { name: photoshop.name, path: photoshop.path, width: photoshop.width, height: photoshop.height } : {},
     targetDocument: objectValue(target.project),
@@ -160,6 +173,7 @@ export function failedBridgeSession(error: unknown): BridgeSession {
     painterContexts: [],
     initialPainterContextId: "",
     status: message,
+    failed: true,
     sourceDocument: {},
     targetDocument: {},
   }
