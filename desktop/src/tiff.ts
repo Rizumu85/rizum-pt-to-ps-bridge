@@ -313,7 +313,7 @@ function swap(bytes: Uint8Array, size: number, le: boolean): Uint8Array {
   return out
 }
 
-function unpackBits(data: Uint8Array, size: number): Uint8Array {
+export function unpackBits(data: Uint8Array, size: number): Uint8Array {
   const out = new Uint8Array(size)
   let read = 0, write = 0
   while (write < size && read < data.length) {

@@ -12,7 +12,7 @@ import {
 } from "ag-psd"
 
 import { t } from "./i18n"
-import { isTiff, readTiffDocument, type LayerHint } from "./tiff"
+import { isTiff, readTiffDocument, unpackBits, type LayerHint } from "./tiff"
 import type { HostLayerRef, LayerNode } from "./model"
 import { encodePng, pngDataUrl, type RasterImage } from "./png"
 
@@ -92,6 +92,26 @@ export async function readPhotoshopDocument(psdPath: string): Promise<PhotoshopD
   return document
 }
 
+// ag-psd 31 swaps deep, uncompressed samples in place. Keep the saved bytes
+// intact between thumbnail, Apply and retry, without retaining decoded layers.
+function forDecode(layer: Layer, mask = false): Layer {
+  const raw = layer.rawData
+  if (!raw || raw.bitsPerChannel === 8) return layer
+  const bounds = mask ? layer.mask! : layer
+  const channels = raw.channels.map(channel => {
+    if (!channel.data || (mask ? channel.id !== -2 : channel.id < -1)) return channel
+    if (channel.compression === 0) return { ...channel, data: new Uint8Array(channel.data) }
+    if (channel.compression !== 1) return channel
+    // ag-psd's RLE reader treats each byte as a whole sample. PackBits rows
+    // are contiguous after the row lengths (32-bit in PSB, 16-bit in PSD).
+    const width = (bounds.right ?? 0) - (bounds.left ?? 0)
+    const height = (bounds.bottom ?? 0) - (bounds.top ?? 0)
+    const packed = channel.data.subarray(height * (raw.large ? 4 : 2))
+    return { ...channel, compression: 0, data: unpackBits(packed, width * height * (raw.bitsPerChannel / 8)) }
+  })
+  return { ...layer, rawData: { ...raw, channels } }
+}
+
 function layerNodes(document: PhotoshopDocument, layers: Layer[], parentPath: string, parentIndex: number[]): LayerNode[] {
   // ag-psd keeps the file's order, bottom to top. The mapper, Painter and
   // Photoshop scripting (document.layers, which index_path walks) all read
@@ -140,7 +160,7 @@ function layerNodes(document: PhotoshopDocument, layers: Layer[], parentPath: st
       } else if (layer.vectorFill?.type === "color" && !layer.vectorMask) {
         node.unsupported = t("Fill colour model not supported")
       } else {
-        const pixels = getLayerImageData(layer)
+        const pixels = getLayerImageData(forDecode(layer))
         // CSP saves a layer filled with one colour as pixels, not as a fill
         // layer. The user wanted that colour editable in Painter, so a layer
         // filling the whole canvas with one opaque colour goes over as a
@@ -346,7 +366,7 @@ function newCanvas(document: PhotoshopDocument, channels: 1 | 4): RasterImage {
 function layerCanvas(document: PhotoshopDocument, layer: Layer): RasterImage {
   const canvas = newCanvas(document, 4)
   const scale = document.bitDepth === 8 ? 255 : 65535
-  const pixels = getLayerImageData(layer)!
+  const pixels = getLayerImageData(forDecode(layer))!
   const max = maxSample(pixels)
   eachPixel(document, layer, pixels, (target, source) => {
     for (let channel = 0; channel < 4; channel += 1) {
@@ -366,15 +386,18 @@ function filledColor(document: PhotoshopDocument, layer: Layer, pixels: PixelDat
   for (let index = 0; index < data.length; index += 4) {
     if (data[index + 3] !== max || data[index] !== data[0] || data[index + 1] !== data[1] || data[index + 2] !== data[2]) return null
   }
-  return [data[0] / max, data[1] / max, data[2] / max]
+  return [sampleUnit(pixels, 0, 0, max), sampleUnit(pixels, 1, 1, max), sampleUnit(pixels, 2, 2, max)]
 }
 
 function maskCanvas(document: PhotoshopDocument, layer: Layer): RasterImage {
   const canvas = newCanvas(document, 1)
   const scale = document.bitDepth === 8 ? 255 : 65535
   const mask = layer.mask!
-  canvas.data.fill(Math.round(((mask.defaultColor ?? 0) / 255) * scale))
-  const pixels = getLayerMaskImageData(layer)
+  // Photoshop stores the original mask. Reducing density moves it toward white.
+  const density = mask.userMaskDensity ?? 1
+  const coverage = (value: number) => Math.round((1 - density * (1 - value)) * scale)
+  canvas.data.fill(coverage((mask.defaultColor ?? 0) / 255))
+  const pixels = getLayerMaskImageData(forDecode(layer, true))
   if (!pixels) return canvas
   const max = maxSample(pixels)
   const left = mask.left ?? 0
@@ -386,7 +409,7 @@ function maskCanvas(document: PhotoshopDocument, layer: Layer): RasterImage {
       const cx = left + x
       if (cx < 0 || cx >= document.width) continue
       const value = sampleUnit(pixels, (y * pixels.width + x) * 4, 3, max)
-      canvas.data[cy * document.width + cx] = Math.round(value * scale)
+      canvas.data[cy * document.width + cx] = coverage(value)
     }
   }
   return canvas
@@ -421,8 +444,9 @@ function maxSample(pixels: PixelData): number {
  * linear in PSD files and is encoded to sRGB like the 8/16-bit documents.
  */
 function sampleUnit(pixels: PixelData, index: number, channel: number, max: number): number {
-  const value = pixels.data[index] / max
-  if (!(pixels.data instanceof Float32Array) || channel === 3) return value
+  if (!(pixels.data instanceof Float32Array)) return pixels.data[index] / max
+  const value = clamp(pixels.data[index])
+  if (channel === 3) return value
   return value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055
 }
 
