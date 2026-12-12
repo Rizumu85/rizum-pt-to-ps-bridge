@@ -243,7 +243,8 @@ __RIZUM_TARGET_RUNTIME__
             step(item, "setting its opacity", function () { layer.opacity = opacity; });
         }
         var blendMode = photoshopBlendMode(item.blend_mode, isGroup(item));
-        if (blendMode !== null && blendMode !== BlendMode.NORMAL) {
+        // New Photoshop folders default to Pass Through, so Normal must be explicit.
+        if (blendMode !== null && (isGroup(item) || blendMode !== BlendMode.NORMAL)) {
             try {
                 layer.blendMode = blendMode;
             } catch (blendError) {

@@ -51,7 +51,7 @@ function container(owner) {
 }
 
 function makeLayer(name, typename) {
-  let blendMode = "BlendMode.NORMAL"
+  let blendMode = typename === "LayerSet" ? "PASSTHROUGH" : "BlendMode.NORMAL"
   const layer = {
     id: nextId++, name, typename, visible: true, opacity: 100,
     // Like a document whose mode lacks it, this host refuses Divide.

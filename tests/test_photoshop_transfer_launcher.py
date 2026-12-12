@@ -54,7 +54,7 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
 
 
     def run_group_transfer(self, insertion, target_id, target_name, view_offset=None, replace=False, folded=False,
-                           language="en", disk_changed=""):
+                           language="en", disk_changed="", group_mode="Passthrough"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             png = lambda name: str((root / f"{name}.png").resolve())
@@ -75,7 +75,7 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
                     "order": 0, "name": "Working", "png": None, "mask_png": None,
                     "target_layer_id": target_id, "target_index_path": [], "target_name": target_name,
                     "target_kind": "layer", "insertion": insertion, "replace": replace,
-                    "blend_mode": "Passthrough", "opacity": 80.0, "visible": True,
+                    "blend_mode": group_mode, "opacity": 80.0, "visible": True,
                     "children": [
                         layer("Top", blend_mode="MULTIPLY", opacity=50.0, mask_png=png("top_mask")),
                         {**layer("Sub"), "kind": "group", "png": None, "blend_mode": "PASSTHROUGH",
@@ -128,6 +128,10 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
         # A blend mode Photoshop refuses warns and keeps Normal; the folder still lands.
         self.assertEqual(bottom["blendMode"], "BlendMode.NORMAL")
         self.assertEqual(self.last_result["warnings"], ["Bottom: Photoshop refused blend mode DIVIDE here; Normal was kept."])
+
+    def test_normal_folder_is_isolated_from_the_document_backdrop(self):
+        document = self.run_group_transfer("after", 3, "Base", group_mode="NORMAL")
+        self.assertEqual(document["layers"][2]["blendMode"], "NORMAL")
 
     def test_a_folded_folder_is_folded_again_after_layers_go_into_it(self):
         # Top's mask is pasted with Top selected, which opens the folder above it.
