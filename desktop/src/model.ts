@@ -192,6 +192,13 @@ export function transferBetweenHosts(
   // transfers would no longer have the destination shown in the preview.
   if (!remapping && state.mappings.some(mapping => findNode([source], mapping.targetId))) return state
 
+  // Both hosts delete replaced folders after insertion, including any new descendants.
+  for (const mapping of state.mappings) {
+    if (!mapping.replace || mapping.sourceId === sourceId || mapping.target.host !== targetHost) continue
+    const replaced = findNode(targetNodes, mapping.targetId)
+    if ((place === "inside" && targetId === mapping.targetId) || findNode(replaced?.children ?? [], targetId)) return state
+  }
+
   const [remaining, removed] = removeNode(remapping ? targetNodes : sourceNodes, sourceId)
   if (!removed) return state
   // Groups cross in both directions as folders of their layers, which is the
@@ -251,6 +258,8 @@ export function canReplace(state: BridgeState, sourceId: string): boolean {
   const nodes = targetNodes(state, mapping)
   const target = findNode(nodes, mapping.targetId)
   if (!target || target.locked || target.clipped) return false
+  const children = target.children
+  if (children && state.mappings.some(row => findNode(children, row.sourceId))) return false
   const siblings = siblingsOf(nodes, mapping.targetId) ?? []
   const above = siblings[siblings.indexOf(target) - 1]
   return !above?.clipped

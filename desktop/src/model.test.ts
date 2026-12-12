@@ -135,6 +135,19 @@ describe("replacing the layer a row was dropped beside", () => {
     expect(moved.mappings[0].replace).toBeUndefined()
   })
 
+  it("never deletes a folder containing another pending insert, in either drop order", () => {
+    const folder = "substance_painter:working"
+    const child = "substance_painter:recolor"
+    const staged = transferBetweenHosts(fixture(), "photoshop:cleanup", folder, "after")
+    const inside = transferBetweenHosts(staged, "photoshop:paint", child, "before")
+    expect(canReplace(inside, "photoshop:cleanup")).toBe(false)
+    const replacing = toggleReplace(staged, "photoshop:cleanup")
+    expect(transferBetweenHosts(replacing, "photoshop:paint", folder, "inside")).toBe(replacing)
+    expect(transferBetweenHosts(replacing, "photoshop:paint", child, "after")).toBe(replacing)
+    expect(transferBetweenHosts(replacing, "photoshop:paint", folder, "before").mappings).toHaveLength(2)
+    expect(transferBetweenHosts(replacing, "photoshop:cleanup", folder, "inside").mappings[0].replace).toBeUndefined()
+  })
+
   it("is not offered inside a folder, on a locked layer, or on a clipping stack", () => {
     const inside = transferBetweenHosts(fixture(), "photoshop:cleanup", "substance_painter:working")
     expect(canReplace(inside, "photoshop:cleanup")).toBe(false)
