@@ -474,6 +474,9 @@ class BridgePanel:
         if not selections:
             return {"ok": False, "message": text("export_nothing_selected")}
 
+        # Photoshop still reads this project's bundles and receipts after launch.
+        if self._build_job is not None:
+            return {"ok": False, "message": text("bridge_busy_photoshop")}
         base_settings = self._base_export_settings(overrides)
         output_dir = default_output_dir(base_settings)
         # The PSDs are the deliverable and go where Painter exports textures;
@@ -494,12 +497,14 @@ class BridgePanel:
             # the render away and left its working folder of PNGs in the
             # user's export folder, which only a finished build removes.
             try:
-                existing = [
-                    path.name
-                    for settings in selection_settings
-                    for path in planned_psd_files(output_dir, settings)
-                    if path.is_file()
-                ]
+                planned = {}
+                for settings in selection_settings:
+                    for path in planned_psd_files(output_dir, settings):
+                        # A packed preset can give two separate channel documents one filename.
+                        if path in planned:
+                            raise ValueError(f"Multiple export targets resolve to {path.name}")
+                        planned[path] = None
+                existing = [path.name for path in planned if path.is_file()]
             except Exception as exc:  # noqa: BLE001 - show host errors to the user.
                 return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
             if existing and not confirm_replace(existing):
@@ -603,8 +608,6 @@ class BridgePanel:
         launched, message = self.launch_photoshop(launch.launcher_path)
         if not launched:
             return False, message
-        if self._build_job is not None:
-            self._build_job.stop()
         # Photoshop shows its own build progress and error summary, so Painter
         # stays quiet on success and only speaks up when the script never ran.
         self._build_job = PhotoshopJob(

@@ -138,6 +138,34 @@ class PhotoshopBuildJobTests(unittest.TestCase):
         self.assertEqual(self.start((False, "Photoshop was not found.")), (False, "Photoshop was not found."))
         self.assertIsNone(self.panel._build_job)
 
+    def test_a_second_export_cannot_overwrite_a_running_build(self):
+        self.assertEqual(self.start(), (True, ""))
+        self.panel._project_is_open = self.panel._project_is_ready = lambda: True
+        with mock.patch.object(ui, "default_output_dir") as output:
+            result = self.panel._run_export_selections(
+                "Export", [({"texture_set": "Body", "stack": ""}, ["BaseColor"])],
+            )
+        self.assertFalse(result["ok"])
+        output.assert_not_called()
+        self.assertTrue(self.panel._build_job.active)
+
+    def test_packed_preset_cannot_overwrite_one_channel_with_another(self):
+        self.panel._project_is_open = self.panel._project_is_ready = lambda: True
+        self.panel._set_action_buttons_enabled = lambda _enabled: None
+        packed = self.root / "Body_ORM.psd"
+        with mock.patch.object(ui, "default_output_dir", return_value=self.root), mock.patch.object(
+            ui, "export_root", return_value=self.root
+        ), mock.patch.object(ui, "planned_psd_files", return_value=[packed, packed]), mock.patch.object(
+            ui, "write_build_bundles", return_value=[]
+        ) as render:
+            result = self.panel._run_export_selections(
+                "Export", [({"texture_set": "Body", "stack": ""}, ["Roughness", "Metallic"])],
+                confirm_replace=lambda names: True,
+            )
+        self.assertFalse(result["ok"])
+        self.assertIn(packed.name, result["message"])
+        render.assert_not_called()
+
     def test_replacing_psds_is_asked_before_anything_renders(self):
         # Asked after the render, declining threw the render away and left
         # its working folder of PNGs in the user's export folder.
