@@ -14,6 +14,9 @@ from sp_plugin.rizum_sp_to_ps.desktop_bridge import (
 
 
 class _Signal:
+    def disconnect(self, _callback):
+        pass
+
     def connect(self, _callback):
         pass
 
@@ -70,6 +73,33 @@ class DesktopBridgeSessionTests(unittest.TestCase):
     def setUp(self):
         _Settings.values = {}
         self.controller = DesktopBridgeController(_Panel(), lambda *_args: None)
+
+    def test_mapper_signals_release_the_controller_on_close_exit_and_start_failure(self):
+        from PySide6 import QtCore
+
+        remaining = {}
+        for outcome in ("close", "exit", "failure"):
+            with tempfile.TemporaryDirectory() as directory:
+                controller = DesktopBridgeController(_Panel(), Mock())
+                controller.panel = SimpleNamespace(user_settings={}, widget=object())
+                controller._write_document_map = Mock()
+                process = desktop_bridge.mapper_process_class(QtCore)("unused", [])
+                process.start = Mock(side_effect=OSError() if outcome == "failure" else None)
+                with patch.object(desktop_bridge, "_desktop_executable"), patch.object(
+                    desktop_bridge, "mapper_process_class", return_value=Mock(return_value=process)
+                ), patch.object(desktop_bridge.exporter, "session_dir", return_value=Path(directory)), patch.object(
+                    desktop_bridge.exporter, "write_painter_snapshot"
+                ):
+                    controller._launch_desktop()
+                signal = QtCore.SIGNAL("finished(int,QString)")
+                if outcome != "failure":
+                    self.assertEqual(process.receivers(signal), 1)
+                if outcome == "exit":
+                    process.finished.emit(0, "")
+                elif outcome == "close":
+                    controller.close()
+                remaining[outcome] = (process.receivers(signal), process.receivers(QtCore.SIGNAL("output(PyObject)")))
+        self.assertEqual(remaining, {"close": (0, 0), "exit": (0, 0), "failure": (0, 0)})
 
     def test_window_close_without_transfer_releases_bridge_action(self):
         process = SimpleNamespace()

@@ -42,6 +42,7 @@ class DesktopBridgeController:
         self.QtWidgets = panel.QtWidgets
         self._show_message_callback = show_message
         self._process = None
+        self._process_connections = ()
         self._snapshot_path = None
         self._documents_path = None
         self._project_key = None
@@ -74,8 +75,7 @@ class DesktopBridgeController:
             self.button.clicked.disconnect(self.open)
         except (RuntimeError, TypeError):
             pass
-        process = self._process
-        self._process = None
+        process = self._take_process()
         if process is not None:
             process.stop()
 
@@ -156,17 +156,18 @@ class DesktopBridgeController:
         )
         # Each signal names its process, so a late one from a closed session
         # cannot reach the mapper that replaced it.
-        process.output.connect(lambda chunk, owner=process: self._desktop_output(owner, chunk))
-        process.finished.connect(
-            lambda code, stderr, owner=process: self._desktop_finished(owner, code, stderr)
+        self._process = process
+        self._process_connections = (
+            process.output.connect(lambda chunk: self._desktop_output(process, chunk)),
+            process.finished.connect(lambda code, stderr: self._desktop_finished(process, code, stderr)),
         )
         try:
             process.start()
         except OSError as exc:
+            self._take_process()
             self._show(text("bridge"), text("bridge_start_failed", error=exc))
             return
         self._trace("desktop_started")
-        self._process = process
         self._sync_button()
 
     def _busy_reason(self):
@@ -436,6 +437,11 @@ class DesktopBridgeController:
     def _take_process(self):
         process = self._process
         self._process = None
+        # The reader thread can outlive the dock. Its signal closures hold both
+        # the process and this controller until explicitly disconnected.
+        for connection in self._process_connections:
+            process.disconnect(connection)
+        self._process_connections = ()
         self._sync_button()
         return process
 
