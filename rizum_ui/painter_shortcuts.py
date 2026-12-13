@@ -83,7 +83,8 @@ def registered_shortcut_index(
             continue
         seen.add(id(shortcut))
         try:
-            add(shortcut.key(), shortcut.objectName() or unknown_label)
+            for sequence in shortcut.keys():
+                add(sequence, shortcut.objectName() or unknown_label)
         except RuntimeError:
             continue
     return index

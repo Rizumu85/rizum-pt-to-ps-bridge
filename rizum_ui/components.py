@@ -240,6 +240,7 @@ def make_segmented_control(options=None, current=None, parent=None):
         def _stop_animation(self):
             if self._animation is not None:
                 self._animation.stop()
+                self._animation.deleteLater()
                 self._animation = None
 
         def _sync_slider(self):
@@ -561,6 +562,10 @@ def _is_qt_object_alive(obj):
 
 def install_compact_tooltip(widget, text):
     """Install a compact tooltip with deterministic, UI-scale-aware metrics."""
+    previous = getattr(widget, "_rizum_compact_tooltip_filter", None)
+    if previous is not None:
+        previous.setText(text)
+        return widget
     if not text:
         widget.setToolTip("")
         return widget
@@ -709,6 +714,8 @@ def install_compact_tooltip(widget, text):
                     return QtGui.QCursor.pos()
 
         def _schedule_tooltip(self, global_pos):
+            if not self._text:
+                return
             self._last_global_pos = QtCore.QPoint(global_pos)
             if _is_qt_object_alive(self._tooltip) and self._tooltip.isVisible():
                 self._show_tooltip(self._last_global_pos)
@@ -784,9 +791,6 @@ def install_compact_tooltip(widget, text):
     widget.setToolTip("")
     widget.setMouseTracking(True)
     widget.setAttribute(QtCore.Qt.WidgetAttribute.WA_Hover, True)
-    previous = getattr(widget, "_rizum_compact_tooltip_filter", None)
-    if previous is not None:
-        widget.removeEventFilter(previous)
     tooltip_filter = _CompactTooltipFilter(widget)
     widget.installEventFilter(tooltip_filter)
     widget._rizum_compact_tooltip_filter = tooltip_filter
@@ -951,6 +955,7 @@ def make_dock_action_button(label, icon_name, primary=False, tooltip="", parent=
         def _animate_scale(self, scale, duration):
             if self._animation is not None:
                 self._animation.stop()
+                self._animation.deleteLater()
             animation = QtCore.QPropertyAnimation(self, b"visualScale", self)
             animation.setDuration(duration)
             animation.setStartValue(self._visual_scale)
@@ -1170,6 +1175,7 @@ def make_progress_panel(
             next_value = max(0.0, min(100.0, float(next_value)))
             if self._animation is not None:
                 self._animation.stop()
+                self._animation.deleteLater()
                 self._animation = None
             if not animated:
                 self.setValue(next_value)
@@ -2452,6 +2458,7 @@ def make_collapsible_group(
         old_animation = getattr(group, "_rizum_collapse_animation", None)
         if old_animation is not None:
             old_animation.stop()
+            old_animation.deleteLater()
 
         height_animation = QtCore.QPropertyAnimation(content, b"animatedHeight", group)
         height_animation.setDuration(duration)
@@ -2475,6 +2482,7 @@ def make_collapsible_group(
             finish_animation_state(next_expanded, target_height)
 
         animation_group.finished.connect(finish)
+        animation_group.finished.connect(animation_group.deleteLater)
         group._rizum_collapse_animation = animation_group
         animation_group.start()
 
@@ -2560,10 +2568,14 @@ def make_drag_collapsible_group(
         header._rizum_drag_started = True
         header._rizum_press_pos = None
         was_expanded = group.isExpanded()
+        # Counted without itemAt(): a wrapper of a layout item that the
+        # collector frees with the widgets deletes the item under the layout
+        # (heap corruption after PT-PS Bridge's tests, 2026-12-12).
+        content_layout = group._rizum_content_layout
         child_count = sum(
             1
-            for index in range(group._rizum_content_layout.count())
-            if group._rizum_content_layout.itemAt(index).widget() is not None
+            for child in content_layout.parentWidget().children()
+            if child.isWidgetType() and content_layout.indexOf(child) >= 0
         )
         if was_expanded:
             group.setExpanded(False)
@@ -2849,6 +2861,7 @@ def make_icon_button(icon_name, tooltip="", size=16, compact=True):
             old_animation = getattr(self, "_rizum_icon_animation", None)
             if old_animation is not None:
                 old_animation.stop()
+                old_animation.deleteLater()
             easing = QtCore.QEasingCurve.Type.OutCubic
             scale_animation = QtCore.QPropertyAnimation(self, b"visualScale", self)
             scale_animation.setDuration(duration)
@@ -3437,6 +3450,7 @@ def animate_drag_tree_item_added(item, group=None, duration=300):
     old_animation = getattr(item, "_rizum_added_animation", None)
     if old_animation is not None:
         old_animation.stop()
+        old_animation.deleteLater()
     final_host_height = max(
         1,
         int(getattr(item, "_rizum_added_final_host_height", 0) or 0),
@@ -3588,7 +3602,11 @@ def make_spin_input(value=1.0, minimum=0.75, maximum=2.0, step=0.05, decimals=2)
             self._stepper_buttons.setButtonSize(stepper_size)
 
         def wheelEvent(self, event):
-            direction = 1 if event.angleDelta().y() > 0 else -1
+            delta = event.angleDelta().y()
+            if not delta:
+                event.ignore()
+                return
+            direction = 1 if delta > 0 else -1
             self._step_by(self._step * direction)
 
         def _step_by(self, delta):
@@ -3739,6 +3757,7 @@ def make_compact_stepper(
             number_type = float if self._decimals else int
             self._minimum = number_type(minimum)
             self._maximum = number_type(maximum)
+            self._editor.validator().setRange(self._minimum, self._maximum)
             self.setValue(self._value)
 
         def setSingleStep(self, step):
@@ -3916,6 +3935,7 @@ QLineEdit#RizumCompactStepperEditor {{
         def _animate_part(self, part, scale, opacity, duration):
             if self._animation is not None:
                 self._animation.stop()
+                self._animation.deleteLater()
             self._animated_part = part
             group = QtCore.QParallelAnimationGroup(self)
             for prop, start, end in (
@@ -3964,12 +3984,12 @@ QLineEdit#RizumCompactStepperEditor {{
             if not self._editing:
                 return
             text = self._editor.text().strip()
+            self._finish_edit()
             if text not in ("", "-", ".", "-."):
                 try:
                     self.setValue(float(text))
                 except ValueError:
                     pass
-            self._finish_edit()
 
         def _cancel_edit(self):
             if not self._editing:
@@ -3994,7 +4014,11 @@ QLineEdit#RizumCompactStepperEditor {{
                 return super().eventFilter(watched, event)
 
             if watched is self._editor:
-                if event.type() == QtCore.QEvent.Type.KeyPress:
+                # QLineEdit skips editingFinished for incomplete values.
+                if event.type() == QtCore.QEvent.Type.FocusOut:
+                    if event.reason() != QtCore.Qt.FocusReason.PopupFocusReason:
+                        self._commit_edit()
+                elif event.type() == QtCore.QEvent.Type.KeyPress:
                     key = event.key()
                     if key in (
                         QtCore.Qt.Key.Key_Return,
@@ -4142,11 +4166,16 @@ QLineEdit#RizumCompactStepperEditor {{
                 return
             super().keyPressEvent(event)
 
-        def focusOutEvent(self, event):
-            super().focusOutEvent(event)
+        def hideEvent(self, event):
+            self._cancel_edit()
+            super().hideEvent(event)
 
         def wheelEvent(self, event):
-            direction = 1 if event.angleDelta().y() > 0 else -1
+            delta = event.angleDelta().y()
+            if not delta:
+                event.ignore()
+                return
+            direction = 1 if delta > 0 else -1
             self._step_by(direction)
             event.accept()
 
@@ -4391,7 +4420,7 @@ def make_popup_menu(parent=None, extra_stylesheet=""):
     from PySide6 import QtCore, QtGui, QtWidgets
 
     class _PopupMenu(QtWidgets.QMenu):
-        def __init__(self):
+        def __init__(self, parent):
             super().__init__(parent)
             self.setObjectName("RizumPopupMenu")
             self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -4418,7 +4447,7 @@ def make_popup_menu(parent=None, extra_stylesheet=""):
                 region += QtGui.QRegion(polygon.toPolygon())
             self.setMask(region)
 
-    return _PopupMenu()
+    return _PopupMenu(parent)
 
 
 def make_combo_input(options=None):
@@ -4438,6 +4467,12 @@ def make_combo_input(options=None):
             self._items = []
             self._current_index = -1
             self._menu = None
+            self._fit_timer = QtCore.QTimer(self)
+            self._fit_timer.setSingleShot(True)
+            self._fit_timer.timeout.connect(self.fitToContents)
+            self._popup_timer = QtCore.QTimer(self)
+            self._popup_timer.setSingleShot(True)
+            self._popup_timer.timeout.connect(self._animate_menu_open)
             self._last_menu_close_ms = 0
             self._fit_to_contents = True
             self._display_prefix = ""
@@ -4586,7 +4621,7 @@ def make_combo_input(options=None):
         def showEvent(self, event):
             super().showEvent(event)
             if self._fit_to_contents:
-                self._queueFitToContents()
+                self._fit_timer.start()
 
         def changeEvent(self, event):
             super().changeEvent(event)
@@ -4600,14 +4635,7 @@ def make_combo_input(options=None):
                     QtCore.QEvent.Type.Polish,
                 )
             ):
-                self._queueFitToContents()
-
-        def _queueFitToContents(self):
-            QtCore.QTimer.singleShot(0, self._fitToContentsIfAlive)
-
-        def _fitToContentsIfAlive(self):
-            if _is_qt_object_alive(self):
-                self.fitToContents()
+                self._fit_timer.start()
 
         def findData(self, data):
             for index, item in enumerate(self._items):
@@ -4654,7 +4682,8 @@ def make_combo_input(options=None):
             menu = make_popup_menu(self)
             for index, item in enumerate(self._items):
                 action = menu.addAction(item[0])
-                action.triggered.connect(lambda checked=False, i=index: self.setCurrentIndex(i))
+                action.setData(index)
+            menu.triggered.connect(self._select_item)
             self._menu = menu
             menu.aboutToHide.connect(self._close_menu)
             self._set_arrow_open(True)
@@ -4666,15 +4695,13 @@ def make_combo_input(options=None):
             # before the open animation begins.
             menu.setWindowOpacity(0.0)
             menu.popup(self.mapToGlobal(QtCore.QPoint(popup_x, self.height() + 4)))
-            QtCore.QTimer.singleShot(0, lambda: self._animate_menu_open(menu))
+            self._popup_timer.start()
 
-        def _animate_menu_open(self, menu):
-            if not _is_qt_object_alive(menu) or not menu.isVisible():
-                try:
-                    menu.setWindowOpacity(1.0)
-                except Exception:
-                    pass
-                return
+        def _select_item(self, action):
+            self.setCurrentIndex(action.data())
+
+        def _animate_menu_open(self):
+            menu = self._menu
             # Read the settled position (Qt may have corrected it to keep the
             # popup on-screen) and animate from 6px above so the menu appears
             # to drop out of the combo.
@@ -4700,6 +4727,8 @@ def make_combo_input(options=None):
             slide.start()
 
         def _close_menu(self):
+            self._popup_timer.stop()
+            self._menu.deleteLater()
             self._set_arrow_open(False)
             self._last_menu_close_ms = QtCore.QDateTime.currentMSecsSinceEpoch()
             self._menu = None
@@ -4709,6 +4738,7 @@ def make_combo_input(options=None):
             old_anim = getattr(self, "_arrow_anim", None)
             if old_anim is not None:
                 old_anim.stop()
+                old_anim.deleteLater()
             anim = QtCore.QPropertyAnimation(self, b"arrowAngle", self)
             anim.setDuration(180)
             anim.setStartValue(self._arrow_angle)
@@ -4913,6 +4943,7 @@ class CompactStepperButtons:
             def _animate_part(self, part, scale, opacity, duration):
                 if self._animation is not None:
                     self._animation.stop()
+                    self._animation.deleteLater()
                 self._animated_part = part
                 group = QtCore.QParallelAnimationGroup(self)
                 for prop, start, end in (
@@ -5065,6 +5096,7 @@ class CompactChevronDown:
                 old_animation = getattr(self, "_rizum_arrow_animation", None)
                 if old_animation is not None:
                     old_animation.stop()
+                    old_animation.deleteLater()
                 animation = QtCore.QPropertyAnimation(self, b"angle", self)
                 animation.setDuration(180)
                 animation.setStartValue(self._angle)

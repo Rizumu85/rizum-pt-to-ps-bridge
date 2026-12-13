@@ -493,6 +493,7 @@ class TextActionButton(QtWidgets.QAbstractButton):
         previous = getattr(self, attribute)
         if previous is not None:
             previous.stop()
+            previous.deleteLater()
         animation = QtCore.QPropertyAnimation(
             self,
             b"hoverProgress" if name == "hover" else b"pressProgress",

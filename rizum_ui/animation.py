@@ -7,6 +7,10 @@ def fade_in(widget, duration=160, start=0.0, end=1.0):
     """Fade a widget in and keep the animation alive on the widget."""
     from PySide6 import QtCore, QtWidgets
 
+    previous = getattr(widget, "_rizum_fade_animation", None)
+    if previous is not None:
+        previous.stop()
+        previous.deleteLater()
     effect = widget.graphicsEffect()
     if effect is None:
         effect = QtWidgets.QGraphicsOpacityEffect(widget)
