@@ -537,7 +537,8 @@ class SettingsDialog:
             PAINTER_SETTINGS_LAYOUT.row_height.design,
         )
         self._settings_rows.append(bit_depth_row)
-        bit_depth_layout.addWidget(_settings_label(self.QtWidgets, text("bit_depth"), "RizumSettingsItemName"))
+        self.bit_depth_label = _settings_label(self.QtWidgets, text("bit_depth"), "RizumSettingsItemName")
+        bit_depth_layout.addWidget(self.bit_depth_label)
         bit_depth_layout.addStretch(1)
         bit_depth_layout.addWidget(self.bit_depth)
         body_layout.addWidget(bit_depth_row)
@@ -860,7 +861,11 @@ class SettingsDialog:
         bit_depth_need = (
             self.bit_depth.width()
             + PAINTER_SETTINGS_LAYOUT.row_spacing
-            + self._settings_rows[2].layout().itemAt(0).widget().sizeHint().width()
+            # Measured through the label, never layout().itemAt(): the item
+            # wrapper that call leaves behind made the garbage collector free
+            # the row's layout item twice when a closed dialog was collected
+            # (heap corruption, 0xC0000374).
+            + self.bit_depth_label.sizeHint().width()
             + 2 * body_margin
         )
         file_format_need = (
