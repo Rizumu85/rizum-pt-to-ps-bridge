@@ -102,6 +102,7 @@
   "photoshop_no_error_detail": "Photoshop n'a pas indiqué ce qui a échoué.",
   "photoshop_more_errors": "...et {count} autre(s) erreur(s).",
   "photoshop_unsaved": "Les modifications sont ouvertes dans Photoshop, mais n'ont pas été enregistrées.",
+  "photoshop_backup_kept": "Le fichier d'avant cette application est conservé dans {path}",
   "unknown_error": "Erreur inconnue",
   "bridge_complete": "Bridge terminé",
   "bridge_incomplete": "Transfert Bridge incomplet",

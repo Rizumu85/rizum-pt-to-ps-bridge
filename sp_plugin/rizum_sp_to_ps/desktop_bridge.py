@@ -383,6 +383,9 @@ class DesktopBridgeController:
         warnings = list(transfer.warnings) + [str(value) for value in payload.get("warnings", [])]
         if payload.get("saved") is not True and not payload.get("warnings"):
             warnings.append(text("photoshop_unsaved"))
+        # The backup sits in a temporary folder no one would look in.
+        if isinstance(payload.get("backup"), str):
+            warnings.append(text("photoshop_backup_kept", path=payload["backup"]))
         self._report_transfer_complete(transfer.imported_count, count, warnings)
 
     def _report_transfer_complete(self, imported_count, exported_count, warnings):

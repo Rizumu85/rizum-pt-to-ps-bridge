@@ -616,7 +616,12 @@ folder carries a Replace switch; switched on, Apply deletes that target once
 the row is in place. The user's decisions:
 
 - The old layer is deleted, not hidden. Painter's delete shares the Apply's
-  one history entry; Photoshop's is undone from its History panel.
+  one history entry. In Photoshop the whole Apply is one History step
+  ("PT Bridge"), since Apply saves and a wrong target had to be undone
+  through dozens of steps. Before that save, an Apply that replaces copies
+  the file it saves over to `photoshop_backup/` in the Bridge session folder
+  (last one per file name) and names it in the result, for a mistake seen
+  after the document was closed.
 - It is a switch on the staged row, never a drop zone, so a slipped drag
   cannot delete anything. The target row is marked, and an Apply that deletes
   anything first asks, naming every layer.

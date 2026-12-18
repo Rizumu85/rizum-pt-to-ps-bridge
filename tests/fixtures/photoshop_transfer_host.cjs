@@ -33,6 +33,15 @@ function File(filename) {
     close() { return true; },
     remove() { fs.unlinkSync(filename); return true; },
     rename(name) { fs.renameSync(filename, path.join(path.dirname(filename), name)); return true; },
+    copy(target) { fs.copyFileSync(filename, target); return true; },
+  };
+}
+
+function Folder(directory) {
+  return {
+    fsName: directory,
+    get exists() { return fs.existsSync(directory); },
+    create() { fs.mkdirSync(directory, { recursive: true }); return true; },
   };
 }
 
@@ -124,6 +133,12 @@ const document = container({
   reopened: false,
   close() { this.closed = true; },
   save() { this.saved = true; },
+  // Each name is one History step; the code runs as Photoshop runs it, in the global scope.
+  history: [],
+  suspendHistory(name, code) {
+    this.history.push(name);
+    vm.runInContext(code, context);
+  },
   selection: { selectAll() {}, deselect() {} },
 });
 let maskShown = false;
@@ -231,7 +246,7 @@ const app = {
   },
 };
 const context = vm.createContext({
-  JSON: undefined, File, app, Window, Math, ActionDescriptor, ActionReference, executeAction, executeActionGet,
+  JSON: undefined, File, Folder, app, Window, Math, ActionDescriptor, ActionReference, executeAction, executeActionGet,
   charIDToTypeID: (id) => id, stringIDToTypeID: (id) => id, typeIDToStringID: (id) => id,
   DialogModes: { NO: "none" }, Units: { PIXELS: "pixels" }, Date, Number, String,
   SaveOptions: { DONOTSAVECHANGES: "DONOTSAVECHANGES" },
@@ -244,6 +259,7 @@ const context = vm.createContext({
     "LUMINOSITY",
   ].map((mode) => [mode, mode])),
 });
+context.$ = { global: context };
 const script = fs.readFileSync(process.argv[2], "utf8").replace(/^#target.*$/m, "");
 vm.runInContext(script, context, { timeout: 60000 });
 
@@ -253,5 +269,5 @@ const tree = (list) => list.map((layer) => ({
   ...(layer.typename === "LayerSet" ? { expanded: layer.expanded, layers: tree(layer.layers) } : {}),
 }));
 process.stdout.write(JSON.stringify({
-  saved: document.saved, reopened: document.reopened, layers: tree(document.layers), progress,
+  saved: document.saved, reopened: document.reopened, history: document.history, layers: tree(document.layers), progress,
 }));

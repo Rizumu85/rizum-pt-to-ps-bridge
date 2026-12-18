@@ -102,6 +102,7 @@
   "photoshop_no_error_detail": "Photoshop 未报告失败原因。",
   "photoshop_more_errors": "...以及另外 {count} 个错误。",
   "photoshop_unsaved": "Photoshop 中的更改已打开但尚未保存。",
+  "photoshop_backup_kept": "本次应用前的文件已备份到 {path}",
   "unknown_error": "未知错误",
   "bridge_complete": "Bridge 已完成",
   "bridge_incomplete": "Bridge 传输未完成",

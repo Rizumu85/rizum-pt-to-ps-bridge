@@ -102,6 +102,7 @@
   "photoshop_no_error_detail": "Photoshop から失敗の内容が報告されませんでした。",
   "photoshop_more_errors": "...他 {count} 件のエラー。",
   "photoshop_unsaved": "Photoshop の変更は開いたままで、まだ保存されていません。",
+  "photoshop_backup_kept": "この適用前のファイルを {path} に保存しました",
   "unknown_error": "不明なエラー",
   "bridge_complete": "Bridge 完了",
   "bridge_incomplete": "Bridge の転送が未完了",

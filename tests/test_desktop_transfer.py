@@ -327,6 +327,25 @@ class DesktopTransferTests(unittest.TestCase):
             request = json.loads((self.root / "photoshop_transfer.json").read_text(encoding="utf-8"))
             self.assertIs(request["apply_layer_masks"], setting)
 
+    def test_only_a_replacing_apply_asks_photoshop_to_back_up_the_file(self):
+        from sp_plugin.rizum_sp_to_ps import desktop_transfer
+
+        for replace in (False, True):
+            prepared = SimpleNamespace(
+                plan=SimpleNamespace(
+                    photoshop_exports=(SimpleNamespace(replace=replace),),
+                    channel="BaseColor", photoshop_document={},
+                ),
+                rendered=(), points=(), settings={}, output_dir=self.root,
+            )
+            with mock.patch.object(desktop_transfer.photoshop_automation, "write_photoshop_transfer_launcher"), \
+                    mock.patch.object(desktop_transfer.exporter, "session_dir", return_value=self.root / "session"):
+                desktop_transfer._write_transfer_request(prepared)
+            request = json.loads((self.root / "photoshop_transfer.json").read_text(encoding="utf-8"))
+            # Outside the Apply's folder, which the next Apply removes.
+            expected = str(self.root / "session" / "photoshop_backup") if replace else None
+            self.assertEqual(request.get("backup_dir"), expected)
+
     def test_photoshop_follows_the_match_and_hears_when_painter_is_done(self):
         from sp_plugin.rizum_sp_to_ps import desktop_transfer
 

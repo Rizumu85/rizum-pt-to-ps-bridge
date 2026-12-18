@@ -128,6 +128,7 @@ FALLBACK_TEXT = {
     "photoshop_no_error_detail": "Photoshop did not report what failed.",
     "photoshop_more_errors": "...and {count} more error(s).",
     "photoshop_unsaved": "Photoshop changes are open but have not been saved.",
+    "photoshop_backup_kept": "The file before this Apply is kept at {path}",
     "unknown_error": "Unknown error",
     "bridge_complete": "Bridge complete",
     "bridge_incomplete": "Bridge transfer incomplete",

@@ -685,6 +685,10 @@ def _write_transfer_request(prepared):
         "layers": layers,
         "apply_layer_masks": bool(prepared.settings.get("apply_layer_masks")),
     }
+    # Outside the Apply's own folder, which the next Apply or mapper start
+    # removes: the backup is for a mistake noticed after both.
+    if any(item.replace for item in plan.photoshop_exports):
+        request["backup_dir"] = str(exporter.session_dir() / "photoshop_backup")
     if "psd_resolution" in prepared.settings:
         request["placement_probe"] = str(
             _write_placement_probe(prepared.output_dir, prepared.settings["psd_resolution"])

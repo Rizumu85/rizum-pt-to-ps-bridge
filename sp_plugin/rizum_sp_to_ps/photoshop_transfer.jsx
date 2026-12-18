@@ -37,6 +37,78 @@ __RIZUM_TARGET_RUNTIME__
             requireAssets(mapped);
             targets.push(destination);
         }
+        // The whole insert is one History step: the user picked a wrong
+        // Replace target, and since Apply saves, undoing it meant finding the
+        // step before the Apply among dozens, which History's limit could
+        // already have dropped. One Ctrl+Z and a save now restore the file.
+        asOneHistoryStep(document, "PT Bridge", function () { insertLayers(document, request, targets); });
+
+        if (result.errors.length === 0) {
+            result.success = true;
+            publishProgress("saving_document", request.layers.length, request.layers.length);
+            // A replace deletes the user's layer from a file that is saved
+            // next, so its previous version is kept for when the document
+            // was closed before the mistake was seen. Only the last one per
+            // file name: the user asked for a way back, not a version history.
+            var backedUp = false;
+            if (request.backup_dir) {
+                try {
+                    result.backup = backUp(document, request.backup_dir);
+                    backedUp = true;
+                } catch (backupError) {
+                    result.warnings.push("The Photoshop document was left unsaved because its previous version could not be backed up: " + errorMessage(backupError));
+                }
+            }
+            if (backedUp || !request.backup_dir) {
+                try {
+                    document.fullName;
+                    saveDocument(document);
+                    result.saved = true;
+                } catch (saveError) {
+                    result.warnings.push("Imported layers are open but the Photoshop document could not be saved: " + errorMessage(saveError));
+                }
+            }
+        }
+    } catch (error) {
+        result.errors.push({ name: requestPath, message: errorMessage(error) });
+    } finally {
+        closeProgress();
+        app.displayDialogs = previousDialogs;
+        app.preferences.rulerUnits = previousRulerUnits;
+        writeJsonAtomic(resultPath, result);
+    }
+
+    function asOneHistoryStep(document, name, edit) {
+        // suspendHistory runs a string in the global scope, so the edit is
+        // reached through a global for the call. Its errors are carried out
+        // by hand rather than trusted to cross suspendHistory.
+        var outcome = {};
+        $.global.__rizumBridgeEdit = function () {
+            try {
+                edit();
+            } catch (error) {
+                outcome.error = error;
+            }
+        };
+        try {
+            document.suspendHistory(name, "__rizumBridgeEdit()");
+        } finally {
+            delete $.global.__rizumBridgeEdit;
+        }
+        if (outcome.error) throw outcome.error;
+    }
+
+    function backUp(document, directory) {
+        var source = File(document.fullName.fsName);
+        var folder = Folder(directory);
+        if (!folder.exists && !folder.create()) throw new Error("Could not create " + folder.fsName);
+        var target = File(folder.fsName + "/" + source.name);
+        if (target.exists && !target.remove()) throw new Error("Could not replace " + target.fsName);
+        if (!source.copy(target.fsName)) throw new Error(source.error || ("Could not copy to " + target.fsName));
+        return target.fsName;
+    }
+
+    function insertLayers(document, request, targets) {
         var folded = foldedFolders();
         if (request.placement_probe) {
             placeOffset = measurePlaceOffset(document, request.placement_probe);
@@ -92,25 +164,6 @@ __RIZUM_TARGET_RUNTIME__
         }
 
         foldAgain(folded);
-
-        if (result.errors.length === 0) {
-            result.success = true;
-            try {
-                publishProgress("saving_document", request.layers.length, request.layers.length);
-                document.fullName;
-                saveDocument(document);
-                result.saved = true;
-            } catch (saveError) {
-                result.warnings.push("Imported layers are open but the Photoshop document could not be saved: " + errorMessage(saveError));
-            }
-        }
-    } catch (error) {
-        result.errors.push({ name: requestPath, message: errorMessage(error) });
-    } finally {
-        closeProgress();
-        app.displayDialogs = previousDialogs;
-        app.preferences.rulerUnits = previousRulerUnits;
-        writeJsonAtomic(resultPath, result);
     }
 
     function publishProgress(phase, completed, total) {

@@ -102,6 +102,7 @@
   "photoshop_no_error_detail": "Photoshop no ha indicado qué ha fallado.",
   "photoshop_more_errors": "...y {count} error(es) más.",
   "photoshop_unsaved": "Los cambios están abiertos en Photoshop, pero no se han guardado.",
+  "photoshop_backup_kept": "El archivo anterior a esta aplicación se guardó en {path}",
   "unknown_error": "Error desconocido",
   "bridge_complete": "Bridge completado",
   "bridge_incomplete": "Transferencia de Bridge incompleta",

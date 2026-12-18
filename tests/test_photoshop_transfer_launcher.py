@@ -54,7 +54,7 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
 
 
     def run_group_transfer(self, insertion, target_id, target_name, view_offset=None, replace=False, folded=False,
-                           language="en", disk_changed="", group_mode="Passthrough"):
+                           language="en", disk_changed="", group_mode="Passthrough", backup=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             png = lambda name: str((root / f"{name}.png").resolve())
@@ -67,7 +67,11 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
             request = root / "photoshop_transfer.json"
             probe = root / "placement_probe.png"
             probe.write_bytes(b"png")
+            backup_dir = root / "backup"
+            if backup:
+                (root / "document.psd").write_text("before", encoding="utf-8")
             request.write_text(json.dumps({
+                **({"backup_dir": str(backup_dir)} if backup else {}),
                 "request_type": "painter_to_photoshop_transfer",
                 "placement_probe": str(probe),
                 "document": {"path": str(root / "document.psd")},
@@ -99,6 +103,8 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 0, completed.stderr)
             result = json.loads(launch.result_path.read_text(encoding="utf-8"))
             self.last_result = result
+            kept = backup_dir / "document.psd"
+            self.backup_text = kept.read_text(encoding="utf-8") if kept.exists() else None
             if disk_changed != "unsaved":
                 self.assertTrue(result["success"], result["errors"])
             return json.loads(completed.stdout)
@@ -202,6 +208,25 @@ class PhotoshopTransferLauncherTests(unittest.TestCase):
             ("Group", ["Detail"]), ("Working", ["Top", ("Sub", ["Deep"]), "Bottom"]),
         ])
         self.assertEqual(self.last_result["replaced"], ["Base"])
+
+    def test_an_apply_is_one_photoshop_history_step(self):
+        # A wrong Replace is undone with one Ctrl+Z, whatever the Apply placed.
+        document = self.run_group_transfer("before", 3, "Base", replace=True)
+
+        self.assertEqual(document["history"], ["PT Bridge"])
+
+    def test_a_replace_keeps_the_file_it_saves_over(self):
+        document = self.run_group_transfer("before", 3, "Base", replace=True, backup=True)
+
+        self.assertTrue(document["saved"])
+        self.assertEqual(self.backup_text, "before")
+        self.assertTrue(self.last_result["backup"].endswith("document.psd"))
+
+    def test_an_apply_without_a_request_for_it_keeps_no_backup(self):
+        self.run_group_transfer("after", 3, "Base")
+
+        self.assertIsNone(self.backup_text)
+        self.assertNotIn("backup", self.last_result)
 
     def test_folder_mapped_inside_a_group_lands_at_its_top(self):
         # Where Photoshop's own drop into a group puts it, and what the
